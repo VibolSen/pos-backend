@@ -49,6 +49,9 @@ class CheckoutService
             }
 
             $discountTotal = $data['discount_total'] ?? 0;
+            if ($discountTotal > $subtotal) {
+                throw new Exception('Discount cannot exceed subtotal.');
+            }
             $taxTotal = $data['tax_total'] ?? 0;
             $grandTotal = ($subtotal - $discountTotal) + $taxTotal;
 
@@ -77,11 +80,23 @@ class CheckoutService
                 $line['sale_id'] = $saleId;
                 DB::table('sale_lines')->insert($line);
 
-                // Deduct stock from balance
-                DB::table('inventory_balances')
+                // Lock and deduct stock from balance
+                $balance = DB::table('inventory_balances')
                     ->where('outlet_id', $data['outlet_id'])
                     ->where('product_id', $line['product_id'])
-                    ->decrement('on_hand', $line['quantity']);
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($balance) {
+                    $newOnHand = $balance->on_hand - $line['quantity'];
+                    DB::table('inventory_balances')
+                        ->where('id', $balance->id)
+                        ->update([
+                            'on_hand' => $newOnHand,
+                            'available' => $newOnHand - $balance->reserved,
+                            'updated_at' => now(),
+                        ]);
+                }
 
                 // Record append-only movement
                 DB::table('inventory_movements')->insert([

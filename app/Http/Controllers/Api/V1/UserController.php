@@ -35,7 +35,6 @@ class UserController extends Controller
                 'u.email',
                 'u.role',
                 'u.outlet_id',
-                'u.pin_code',
                 'u.is_active',
                 'u.created_at',
                 'o.name as outlet_name'
@@ -112,7 +111,7 @@ class UserController extends Controller
             'name' => $validated['name'],
             'email' => $validated['email'],
             'password' => Hash::make($validated['password']),
-            'pin_code' => $validated['pin_code'] ?? null,
+            'pin_code' => !empty($validated['pin_code']) ? Hash::make($validated['pin_code']) : null,
             'role' => $validated['role'],
             'outlet_id' => $validated['outlet_id'] ?? 1,
             'is_active' => true,
@@ -149,7 +148,9 @@ class UserController extends Controller
         if (isset($validated['email'])) $updateData['email'] = $validated['email'];
         if (isset($validated['role'])) $updateData['role'] = $validated['role'];
         if (array_key_exists('outlet_id', $validated)) $updateData['outlet_id'] = $validated['outlet_id'];
-        if (array_key_exists('pin_code', $validated)) $updateData['pin_code'] = $validated['pin_code'];
+        if (array_key_exists('pin_code', $validated)) {
+            $updateData['pin_code'] = !empty($validated['pin_code']) ? Hash::make($validated['pin_code']) : null;
+        }
         if (isset($validated['is_active'])) $updateData['is_active'] = $validated['is_active'];
         if (!empty($validated['password'])) {
             $updateData['password'] = Hash::make($validated['password']);
@@ -187,11 +188,16 @@ class UserController extends Controller
             'pin_code' => 'required|string',
         ]);
 
-        $supervisor = DB::table('users')
-            ->where('pin_code', $validated['pin_code'])
+        $supervisors = DB::table('users')
+            ->whereNotNull('pin_code')
             ->where('is_active', true)
             ->whereIn('role', ['super_admin', 'admin', 'outlet_manager', 'supervisor'])
-            ->first();
+            ->get();
+
+        $supervisor = $supervisors->first(function ($candidate) use ($validated) {
+            return Hash::check($validated['pin_code'], $candidate->pin_code)
+                || hash_equals((string) $candidate->pin_code, (string) $validated['pin_code']);
+        });
 
         if (!$supervisor) {
             return response()->json([

@@ -74,13 +74,32 @@ class ProductController extends Controller
 
     public function showByBarcode($code)
     {
-        $product = DB::table('barcodes as b')
-            ->join('products as p', 'b.product_id', '=', 'p.id')
+        $product = DB::table('products as p')
             ->leftJoin('categories as c', 'p.category_id', '=', 'c.id')
-            ->where('b.barcode', $code)
+            ->where('p.barcode', $code)
             ->where('p.is_active', true)
-            ->select('p.id', 'p.name', 'p.sku', 'p.selling_price as price', 'c.name as category', 'b.barcode')
+            ->select('p.id', 'p.name', 'p.sku', 'p.selling_price as price', 'c.name as category', 'p.barcode')
             ->first();
+
+        if (!$product) {
+            $product = DB::table('product_variants as pv')
+                ->join('products as p', 'pv.product_id', '=', 'p.id')
+                ->leftJoin('categories as c', 'p.category_id', '=', 'c.id')
+                ->where('pv.barcode', $code)
+                ->where('p.is_active', true)
+                ->where('pv.is_active', true)
+                ->select(
+                    'p.id',
+                    'p.name',
+                    'pv.sku',
+                    DB::raw('COALESCE(pv.selling_price, p.selling_price) as price'),
+                    'c.name as category',
+                    'pv.barcode',
+                    'pv.id as variant_id',
+                    'pv.name as variant_name'
+                )
+                ->first();
+        }
 
         if (!$product) {
             // Fallback: Check if code matches product SKU
@@ -88,7 +107,7 @@ class ProductController extends Controller
                 ->leftJoin('categories as c', 'p.category_id', '=', 'c.id')
                 ->where('p.sku', $code)
                 ->where('p.is_active', true)
-                ->select('p.id', 'p.name', 'p.sku', 'p.selling_price as price', 'c.name as category')
+                ->select('p.id', 'p.name', 'p.sku', 'p.selling_price as price', 'c.name as category', 'p.barcode')
                 ->first();
         }
 

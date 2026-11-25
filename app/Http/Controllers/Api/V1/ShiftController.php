@@ -28,7 +28,7 @@ class ShiftController extends Controller
         $cashSales = DB::table('sales as s')
             ->join('payments as p', 's.id', '=', 'p.sale_id')
             ->where('s.shift_id', $shift->id)
-            ->where('p.payment_method', 'cash')
+            ->where('p.tender_type', 'cash')
             ->where('p.status', 'paid')
             ->sum('p.amount');
 
@@ -152,7 +152,7 @@ class ShiftController extends Controller
         $cashSales = DB::table('sales as s')
             ->join('payments as p', 's.id', '=', 'p.sale_id')
             ->where('s.shift_id', $shift->id)
-            ->where('p.payment_method', 'cash')
+            ->where('p.tender_type', 'cash')
             ->where('p.status', 'paid')
             ->sum('p.amount');
 

@@ -23,7 +23,8 @@ class EmployeeController extends Controller
 
         if (!empty($search)) {
             $query->where(function ($q) use ($search) {
-                $q->where(DB::raw("CONCAT(e.first_name, ' ', e.last_name)"), 'like', "%{$search}%")
+                $q->where('e.first_name', 'like', "%{$search}%")
+                  ->orWhere('e.last_name', 'like', "%{$search}%")
                   ->orWhere('e.employee_code', 'like', "%{$search}%")
                   ->orWhere('e.email', 'like', "%{$search}%")
                   ->orWhere('e.phone', 'like', "%{$search}%");
@@ -35,7 +36,6 @@ class EmployeeController extends Controller
                 'e.employee_code',
                 'e.first_name',
                 'e.last_name',
-                DB::raw("CONCAT(e.first_name, ' ', e.last_name) as full_name"),
                 'e.email',
                 'e.phone',
                 'e.designation',
@@ -50,7 +50,11 @@ class EmployeeController extends Controller
                 'e.created_at'
             )
             ->orderBy('e.id', 'desc')
-            ->get();
+            ->get()
+            ->map(function ($emp) {
+                $emp->full_name = trim($emp->first_name . ' ' . $emp->last_name);
+                return $emp;
+            });
 
         return response()->json([
             'status' => 'success',

@@ -14,25 +14,29 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
-        // 1. Outlet & Register First
-        $outletId = DB::table('outlets')->insertGetId([
-            'name' => 'Phnom Penh Main Outlet',
-            'code' => 'PP-01',
-            'address' => 'Monivong Blvd, Phnom Penh',
-            'phone' => '+855 23 123 456',
-            'is_active' => true,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        // 1. Outlet & Register First (idempotent)
+        DB::table('outlets')->updateOrInsert(
+            ['code' => 'PP-01'],
+            [
+                'name' => 'Phnom Penh Main Outlet',
+                'address' => 'Monivong Blvd, Phnom Penh',
+                'phone' => '+855 23 123 456',
+                'is_active' => true,
+                'updated_at' => now(),
+                'created_at' => now(),
+            ]
+        );
+        $outletId = DB::table('outlets')->where('code', 'PP-01')->value('id');
 
-        $registerId = DB::table('registers')->insertGetId([
-            'outlet_id' => $outletId,
-            'name' => 'Register #1',
-            'code' => 'REG-01',
-            'is_active' => true,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        DB::table('registers')->updateOrInsert(
+            ['outlet_id' => $outletId, 'code' => 'REG-01'],
+            [
+                'name' => 'Register #1',
+                'is_active' => true,
+                'updated_at' => now(),
+                'created_at' => now(),
+            ]
+        );
 
         // 2. Seed Users across all 8 RBAC Roles
         $users = [

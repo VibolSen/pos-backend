@@ -44,9 +44,9 @@ class InventoryController extends Controller
                 'p.name as product_name',
                 'p.sku',
                 'p.barcode',
-                'p.price',
+                'p.selling_price as price',
                 'p.cost_price',
-                'p.image',
+                'p.image_url as image',
                 'p.min_reorder_point',
                 'c.name as category_name',
                 'ib.on_hand',
@@ -72,7 +72,7 @@ class InventoryController extends Controller
         $query = DB::table('inventory_movements as im')
             ->join('products as p', 'im.product_id', '=', 'p.id')
             ->join('outlets as o', 'im.outlet_id', '=', 'o.id')
-            ->leftJoin('users as u', 'im.user_id', '=', 'u.id');
+            ->leftJoin('users as u', 'im.created_by', '=', 'u.id');
 
         if (!empty($outletId)) {
             $query->where('im.outlet_id', $outletId);
@@ -99,7 +99,7 @@ class InventoryController extends Controller
                 'p.name as product_name',
                 'p.sku',
                 'im.movement_type',
-                'im.quantity',
+                'im.quantity_change as quantity',
                 'im.unit_cost',
                 'im.reference_type',
                 'im.reference_id',
@@ -146,15 +146,21 @@ class InventoryController extends Controller
                     ->first();
 
                 if ($balance) {
+                    $newOnHand = $balance->on_hand + $qty;
                     DB::table('inventory_balances')
                         ->where('id', $balance->id)
-                        ->increment('on_hand', $qty);
+                        ->update([
+                            'on_hand' => $newOnHand,
+                            'available' => $newOnHand - $balance->reserved,
+                            'updated_at' => now(),
+                        ]);
                 } else {
                     DB::table('inventory_balances')->insert([
                         'outlet_id' => $outletId,
                         'product_id' => $productId,
                         'on_hand' => $qty,
                         'reserved' => 0,
+                        'available' => $qty,
                         'created_at' => now(),
                         'updated_at' => now(),
                     ]);
@@ -164,14 +170,14 @@ class InventoryController extends Controller
                 DB::table('inventory_movements')->insert([
                     'outlet_id' => $outletId,
                     'product_id' => $productId,
-                    'user_id' => $userId,
+                    'created_by' => $userId,
                     'movement_type' => 'receive',
-                    'quantity' => $qty,
+                    'quantity_change' => $qty,
                     'unit_cost' => $unitCost,
                     'reference_type' => 'purchase_order',
-                    'reference_id' => $poNumber,
-                    'notes' => 'Stock received from PO: ' . $poNumber . ($validated['supplier_name'] ? ' (' . $validated['supplier_name'] . ')' : ''),
+                    'notes' => 'Stock received from PO: ' . $poNumber . (!empty($validated['supplier_name']) ? ' (' . $validated['supplier_name'] . ')' : ''),
                     'created_at' => now(),
+                    'updated_at' => now(),
                 ]);
             }
         });
@@ -208,33 +214,37 @@ class InventoryController extends Controller
                 ->first();
 
             if ($balance) {
-                if ($deltaQty >= 0) {
-                    DB::table('inventory_balances')->where('id', $balance->id)->increment('on_hand', $deltaQty);
-                } else {
-                    DB::table('inventory_balances')->where('id', $balance->id)->decrement('on_hand', abs($deltaQty));
-                }
+                $newOnHand = $balance->on_hand + $deltaQty;
+                DB::table('inventory_balances')->where('id', $balance->id)->update([
+                    'on_hand' => $newOnHand,
+                    'available' => $newOnHand - $balance->reserved,
+                    'updated_at' => now(),
+                ]);
             } else {
+                $initialOnHand = max(0, $deltaQty);
                 DB::table('inventory_balances')->insert([
                     'outlet_id' => $outletId,
                     'product_id' => $productId,
-                    'on_hand' => max(0, $deltaQty),
+                    'on_hand' => $initialOnHand,
                     'reserved' => 0,
+                    'available' => $initialOnHand,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);
             }
 
             // Append to movements ledger
+            $adjCode = 'ADJ-' . strtoupper(substr(uniqid(), -6));
             DB::table('inventory_movements')->insert([
                 'outlet_id' => $outletId,
                 'product_id' => $productId,
-                'user_id' => $userId,
+                'created_by' => $userId,
                 'movement_type' => 'adjustment',
-                'quantity' => $deltaQty,
+                'quantity_change' => $deltaQty,
                 'reference_type' => 'stock_adjustment',
-                'reference_id' => 'ADJ-' . strtoupper(substr(uniqid(), -6)),
-                'notes' => 'Adjustment (' . ucfirst($validated['reason']) . '): ' . ($validated['notes'] ?? 'Manual stock count adjustment'),
+                'notes' => '[' . $adjCode . '] Adjustment (' . ucfirst($validated['reason']) . '): ' . ($validated['notes'] ?? 'Manual stock count adjustment'),
                 'created_at' => now(),
+                'updated_at' => now(),
             ]);
         });
 
@@ -281,17 +291,21 @@ class InventoryController extends Controller
                 'p.name as product_name',
                 'p.sku',
                 'p.barcode',
-                'p.price',
+                'p.selling_price as price',
                 'p.cost_price',
-                'p.image',
+                'p.image_url as image',
                 'p.expiry_date',
                 'c.name as category_name',
-                DB::raw('COALESCE(ib.on_hand, 0) as on_hand'),
-                DB::raw("DATEDIFF(p.expiry_date, CURDATE()) as days_left"),
-                DB::raw("CASE WHEN p.expiry_date < '{$today}' THEN 'expired' ELSE 'expiring_soon' END as status")
+                DB::raw('COALESCE(ib.on_hand, 0) as on_hand')
             )
             ->orderBy('p.expiry_date', 'asc')
-            ->get();
+            ->get()
+            ->map(function ($item) use ($today) {
+                $daysLeft = (int) now()->startOfDay()->diffInDays(\Carbon\Carbon::parse($item->expiry_date)->startOfDay(), false);
+                $item->days_left = $daysLeft;
+                $item->status = $item->expiry_date < $today ? 'expired' : 'expiring_soon';
+                return $item;
+            });
 
         return response()->json([
             'status' => 'success',

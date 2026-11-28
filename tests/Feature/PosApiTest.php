@@ -181,4 +181,241 @@ class PosApiTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('data.role', 'supervisor');
     }
+
+    public function test_held_carts_db_persistence_and_resume(): void
+    {
+        $cashier = User::where('email', 'cashier@pos.com')->firstOrFail();
+        $product = DB::table('products')->where('sku', 'BEV-AME-01')->first();
+
+        $holdRes = $this->actingAs($cashier)->postJson('/api/v1/carts/hold', [
+            'items' => [[
+                'product_id' => $product->id,
+                'name' => $product->name,
+                'price' => 2.50,
+                'qty' => 2,
+            ]],
+            'customer_name' => 'Walk-in',
+        ]);
+        $holdRes->assertStatus(201);
+        $holdCode = $holdRes->json('data.id');
+
+        $this->actingAs($cashier)
+            ->getJson('/api/v1/carts/held')
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'data');
+
+        $this->actingAs($cashier)
+            ->postJson("/api/v1/carts/held/{$holdCode}/resume")
+            ->assertStatus(200)
+            ->assertJsonPath('data.id', $holdCode);
+
+        $this->actingAs($cashier)
+            ->getJson('/api/v1/carts/held')
+            ->assertStatus(200)
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_sale_refund_and_void_restore_inventory(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+        $outletId = DB::table('outlets')->value('id');
+        $registerId = DB::table('registers')->value('id');
+        $product = DB::table('products')->where('sku', 'SNK-CRO-01')->first();
+
+        $sale1 = $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'idempotency_key' => 'refund-test-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 5]],
+            'tender_type' => 'cash',
+        ])->assertStatus(201);
+        $sale1Id = $sale1->json('data.sale.id');
+
+        $this->actingAs($admin)
+            ->postJson("/api/v1/sales/{$sale1Id}/refund", ['reason' => 'Customer returned'])
+            ->assertStatus(200);
+
+        $balance = DB::table('inventory_balances')
+            ->where('outlet_id', $outletId)
+            ->where('product_id', $product->id)
+            ->first();
+        $this->assertEquals(100, (float) $balance->on_hand);
+
+        $sale2 = $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'idempotency_key' => 'void-test-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 3]],
+            'tender_type' => 'cash',
+        ])->assertStatus(201);
+        $sale2Id = $sale2->json('data.sale.id');
+
+        $this->actingAs($admin)
+            ->postJson("/api/v1/sales/{$sale2Id}/void", ['reason' => 'Cashier mistake'])
+            ->assertStatus(200);
+
+        $balanceAfterVoid = DB::table('inventory_balances')
+            ->where('outlet_id', $outletId)
+            ->where('product_id', $product->id)
+            ->first();
+        $this->assertEquals(100, (float) $balanceAfterVoid->on_hand);
+    }
+
+    public function test_stock_transfer_and_crud_endpoints(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+        $fromOutletId = DB::table('outlets')->value('id');
+        $product = DB::table('products')->where('sku', 'BEV-AME-01')->first();
+
+        $outlet2Res = $this->actingAs($admin)->postJson('/api/v1/outlets', [
+            'name' => 'Siem Reap Branch',
+            'code' => 'SR-01',
+        ])->assertStatus(201);
+        $toOutletId = $outlet2Res->json('data.id');
+
+        $transferRes = $this->actingAs($admin)->postJson('/api/v1/inventory/transfers', [
+            'from_outlet_id' => $fromOutletId,
+            'to_outlet_id' => $toOutletId,
+            'items' => [['product_id' => $product->id, 'quantity' => 15]],
+        ])->assertStatus(201);
+        $transferId = $transferRes->json('data.id');
+
+        $this->actingAs($admin)
+            ->postJson("/api/v1/inventory/transfers/{$transferId}/receive")
+            ->assertStatus(200);
+
+        $destBalance = DB::table('inventory_balances')
+            ->where('outlet_id', $toOutletId)
+            ->where('product_id', $product->id)
+            ->first();
+        $this->assertEquals(15, (float) $destBalance->on_hand);
+
+        // CRUD & Dashboard smoke checks
+        $this->actingAs($admin)->postJson('/api/v1/categories', ['name' => 'Desserts'])->assertStatus(201);
+        $this->actingAs($admin)->postJson('/api/v1/brands', ['name' => 'Kofi'])->assertStatus(201);
+        $this->actingAs($admin)->postJson('/api/v1/customers', ['name' => 'Sokha'])->assertStatus(201);
+        $this->actingAs($admin)->postJson('/api/v1/suppliers', ['name' => 'Bean Co'])->assertStatus(201);
+        $dept = $this->actingAs($admin)->postJson('/api/v1/departments', ['name' => 'Sales', 'code' => 'SLS'])->assertStatus(201);
+        $this->actingAs($admin)->postJson('/api/v1/employees', [
+            'first_name' => 'Dara',
+            'last_name' => 'Chan',
+            'department_id' => $dept->json('data.id'),
+            'designation' => 'Cashier',
+            'employment_type' => 'Full-time',
+        ])->assertStatus(201);
+
+        $this->actingAs($admin)->getJson('/api/v1/admin/dashboard/summary')->assertStatus(200);
+        $this->actingAs($admin)->getJson('/api/v1/admin/dashboard/widgets')->assertStatus(200);
+        $this->actingAs($admin)->getJson('/api/v1/admin/dashboard/charts')->assertStatus(200);
+    }
+
+    public function test_bulk_spreadsheet_import_endpoint(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+
+        $this->actingAs($admin)
+            ->postJson('/api/v1/import/products', [
+                'rows' => [
+                    [
+                        'name' => 'Iced Matcha',
+                        'sku' => 'BEV-MAT-01',
+                        'selling_price' => 3.75,
+                        'cost_price' => 1.50,
+                        'category_name' => 'Beverages',
+                        'initial_stock' => 25,
+                    ],
+                ],
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.created', 1);
+
+        $this->assertDatabaseHas('products', ['sku' => 'BEV-MAT-01', 'name' => 'Iced Matcha']);
+
+        $this->actingAs($admin)
+            ->postJson('/api/v1/import/customers', [
+                'rows' => [
+                    ['name' => 'Import Customer', 'email' => 'import.cust@example.com', 'loyalty_points' => 20],
+                ],
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.created', 1);
+    }
+
+    public function test_extended_pos_modules_endpoints(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+        $outletId = DB::table('outlets')->value('id');
+        $registerId = DB::table('registers')->value('id');
+        $product = DB::table('products')->where('sku', 'BEV-AME-01')->first();
+
+        // 1. Shift & Z-Report + Split Tender
+        $shift = $this->actingAs($admin)->postJson('/api/v1/shifts/open', [
+            'opening_float' => 50,
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+        ])->assertStatus(201);
+        $shiftId = $shift->json('data.id');
+
+        $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'shift_id' => $shiftId,
+            'idempotency_key' => 'split-test-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 2]],
+            'tender_type' => 'cash',
+            'payments' => [
+                ['tender_type' => 'cash', 'amount' => 2.00],
+                ['tender_type' => 'khqr', 'amount' => 3.00],
+            ],
+        ])->assertStatus(201);
+
+        $this->actingAs($admin)->getJson('/api/v1/shifts')->assertStatus(200);
+        $this->actingAs($admin)->getJson("/api/v1/shifts/{$shiftId}/z-report")->assertStatus(200);
+
+        // 2. Purchase Orders
+        $sup = $this->actingAs($admin)->postJson('/api/v1/suppliers', ['name' => 'PO Supplier'])->assertStatus(201);
+        $po = $this->actingAs($admin)->postJson('/api/v1/purchase-orders', [
+            'outlet_id' => $outletId,
+            'supplier_id' => $sup->json('data.id'),
+            'items' => [['product_id' => $product->id, 'quantity' => 10, 'unit_cost' => 1.25]],
+        ])->assertStatus(201);
+        $poId = $po->json('data.id');
+        $this->actingAs($admin)->getJson("/api/v1/purchase-orders/{$poId}")->assertStatus(200);
+        $this->actingAs($admin)->postJson("/api/v1/purchase-orders/{$poId}/receive")->assertStatus(200);
+
+        // 3. Promotions & Validation
+        $this->actingAs($admin)->postJson('/api/v1/promotions', [
+            'name' => 'Welcome 10%',
+            'code' => 'WELCOME10',
+            'type' => 'percentage',
+            'value' => 10,
+        ])->assertStatus(201);
+
+        $this->actingAs($admin)->postJson('/api/v1/promotions/validate', [
+            'code' => 'WELCOME10',
+            'subtotal' => 20,
+        ])->assertStatus(200)->assertJsonPath('data.discount_amount', 2);
+
+        // 4. Expenses & Financial Report
+        $this->actingAs($admin)->postJson('/api/v1/expenses', [
+            'outlet_id' => $outletId,
+            'category' => 'Utilities',
+            'title' => 'Electricity',
+            'amount' => 25.00,
+            'expense_date' => now()->toDateString(),
+        ])->assertStatus(201);
+
+        $this->actingAs($admin)->getJson('/api/v1/reports/financial')->assertStatus(200);
+
+        // 5. Settings, Audit Logs & Customer Pickup Orders
+        $this->actingAs($admin)->putJson('/api/v1/settings', ['tax_rate' => '10'])->assertStatus(200);
+        $this->actingAs($admin)->getJson('/api/v1/settings')->assertStatus(200)->assertJsonPath('data.tax_rate', '10');
+        $this->actingAs($admin)->getJson('/api/v1/audit-logs')->assertStatus(200);
+
+        $this->actingAs($admin)->postJson('/api/v1/customer/orders', [
+            'outlet_id' => $outletId,
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+        ])->assertStatus(201);
+        $this->actingAs($admin)->getJson('/api/v1/customer/orders')->assertStatus(200);
+    }
 }

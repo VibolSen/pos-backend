@@ -48,11 +48,31 @@ class CheckoutService
                 ];
             }
 
-            $discountTotal = $data['discount_total'] ?? 0;
+            $settings = DB::table('settings')->pluck('value', 'key');
+            $redeemRate = (float) ($settings['loyalty_redeem_rate'] ?? 0.05);
+            $earnRate = (float) ($settings['loyalty_earn_rate'] ?? 1);
+
+            $discountTotal = (float) ($data['discount_total'] ?? 0);
+            $customerId = isset($data['customer_id']) ? (int) $data['customer_id'] : null;
+            $redeemPoints = (int) ($data['redeem_points'] ?? 0);
+
+            if ($customerId && $redeemPoints > 0) {
+                $customer = DB::table('customers')->where('id', $customerId)->lockForUpdate()->first();
+                if (!$customer || $customer->loyalty_points < $redeemPoints) {
+                    throw new Exception('Insufficient loyalty points.');
+                }
+                $pointsDiscount = round($redeemPoints * $redeemRate, 2);
+                $discountTotal = min($subtotal, $discountTotal + $pointsDiscount);
+                DB::table('customers')->where('id', $customerId)->update([
+                    'loyalty_points' => $customer->loyalty_points - $redeemPoints,
+                    'updated_at' => now(),
+                ]);
+            }
+
             if ($discountTotal > $subtotal) {
                 throw new Exception('Discount cannot exceed subtotal.');
             }
-            $taxTotal = $data['tax_total'] ?? 0;
+            $taxTotal = (float) ($data['tax_total'] ?? 0);
             $grandTotal = ($subtotal - $discountTotal) + $taxTotal;
 
             // 3. Create Immutable Sale Header
@@ -113,16 +133,48 @@ class CheckoutService
                 ]);
             }
 
-            // 5. Record Payment
-            $paymentId = DB::table('payments')->insertGetId([
-                'sale_id' => $saleId,
-                'tender_type' => $data['tender_type'] ?? 'cash',
-                'amount' => $grandTotal,
-                'currency' => $data['currency'] ?? 'USD',
-                'status' => 'paid',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+            // 5. Record Payment(s) (supports single or split tender)
+            $splitPayments = $data['payments'] ?? null;
+            $recordedPayments = [];
+
+            if (is_array($splitPayments) && count($splitPayments) > 0) {
+                $paidSum = 0.0;
+                foreach ($splitPayments as $sp) {
+                    $paidSum += (float) $sp['amount'];
+                }
+                if ($paidSum + 0.01 < $grandTotal) {
+                    throw new Exception('Split payment total is less than grand total.');
+                }
+                foreach ($splitPayments as $sp) {
+                    $pid = DB::table('payments')->insertGetId([
+                        'sale_id' => $saleId,
+                        'tender_type' => $sp['tender_type'],
+                        'amount' => (float) $sp['amount'],
+                        'currency' => $data['currency'] ?? 'USD',
+                        'status' => 'paid',
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                    $recordedPayments[] = $pid;
+                }
+                $paymentId = $recordedPayments[0];
+            } else {
+                $paymentId = DB::table('payments')->insertGetId([
+                    'sale_id' => $saleId,
+                    'tender_type' => $data['tender_type'] ?? 'cash',
+                    'amount' => $grandTotal,
+                    'currency' => $data['currency'] ?? 'USD',
+                    'status' => 'paid',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            if ($customerId) {
+                $earnedPoints = (int) floor($grandTotal * $earnRate);
+                DB::table('customers')->where('id', $customerId)->increment('loyalty_points', $earnedPoints);
+                DB::table('customers')->where('id', $customerId)->increment('total_spent', $grandTotal);
+            }
 
             $sale = DB::table('sales')->where('id', $saleId)->first();
 

@@ -28,13 +28,22 @@ class CheckoutController extends Controller
             'items.*.variant_id' => 'nullable|integer',
             'items.*.quantity' => 'required|numeric|min:0.01',
             'tender_type' => 'required|string',
+            'payments' => 'nullable|array|min:1',
+            'payments.*.tender_type' => 'required_with:payments|string|in:cash,khqr,aba_payway',
+            'payments.*.amount' => 'required_with:payments|numeric|min:0.01',
             'currency' => 'nullable|string|in:USD,KHR',
             'tax_total' => 'nullable|numeric|min:0',
             'discount_total' => 'nullable|numeric|min:0',
+            'customer_id' => 'nullable|integer|exists:customers,id',
+            'redeem_points' => 'nullable|integer|min:0',
         ]);
 
         try {
-            $result = $this->checkoutService->finalizeSale($validated, $request->user());
+            $user = $request->user();
+            if ($user->role !== 'super_admin' && $user->outlet_id) {
+                $validated['outlet_id'] = (int) $user->outlet_id;
+            }
+            $result = $this->checkoutService->finalizeSale($validated, $user);
 
             return response()->json([
                 'status' => 'success',

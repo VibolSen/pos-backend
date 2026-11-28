@@ -4,7 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class CartController extends Controller
@@ -17,83 +17,124 @@ class CartController extends Controller
             'items.*.name' => 'required|string',
             'items.*.price' => 'required|numeric',
             'items.*.qty' => 'required|integer|min:1',
-            'customer_name' => 'nullable|string',
-            'note' => 'nullable|string',
+            'customer_name' => 'nullable|string|max:255',
+            'note' => 'nullable|string|max:500',
             'outlet_id' => 'nullable|integer',
         ]);
 
-        $outletId = $validated['outlet_id'] ?? 1;
-        $cacheKey = "pos_held_carts_outlet_{$outletId}";
+        $user = $request->user();
+        $outletId = $user->role === 'super_admin'
+            ? ($validated['outlet_id'] ?? $user->outlet_id ?? 1)
+            : ($user->outlet_id ?? 1);
 
-        $heldCarts = Cache::get($cacheKey, []);
         $holdCode = 'HOLD-' . strtoupper(Str::random(5));
+        $totalItems = array_sum(array_column($validated['items'], 'qty'));
 
-        $newCart = [
-            'id' => $holdCode,
-            'user_name' => $request->user()->name ?? 'Cashier',
+        DB::table('held_carts')->insert([
+            'hold_code' => $holdCode,
+            'outlet_id' => $outletId,
+            'user_id' => $user->id,
             'customer_name' => $validated['customer_name'] ?? 'Walk-in Customer',
             'note' => $validated['note'] ?? '',
-            'items' => $validated['items'],
-            'total_items' => array_sum(array_column($validated['items'], 'qty')),
-            'held_at' => now()->toIso8601String(),
-        ];
-
-        $heldCarts[$holdCode] = $newCart;
-        Cache::put($cacheKey, $heldCarts, now()->addDays(7));
+            'items' => json_encode($validated['items']),
+            'total_items' => $totalItems,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
         return response()->json([
             'status' => 'success',
             'message' => "Cart held successfully with code {$holdCode}.",
-            'data' => $newCart,
+            'data' => [
+                'id' => $holdCode,
+                'user_name' => $user->name ?? 'Cashier',
+                'customer_name' => $validated['customer_name'] ?? 'Walk-in Customer',
+                'note' => $validated['note'] ?? '',
+                'items' => $validated['items'],
+                'total_items' => $totalItems,
+                'held_at' => now()->toIso8601String(),
+            ],
         ], 201);
     }
 
     public function held(Request $request)
     {
-        $outletId = $request->query('outlet_id', 1);
-        $cacheKey = "pos_held_carts_outlet_{$outletId}";
+        $user = $request->user();
+        $outletId = $user->role === 'super_admin'
+            ? (int) $request->query('outlet_id', $user->outlet_id ?? 1)
+            : (int) ($user->outlet_id ?? 1);
 
-        $heldCarts = Cache::get($cacheKey, []);
+        $carts = DB::table('held_carts as hc')
+            ->leftJoin('users as u', 'hc.user_id', '=', 'u.id')
+            ->where('hc.outlet_id', $outletId)
+            ->orderByDesc('hc.id')
+            ->select('hc.*', 'u.name as user_name')
+            ->get()
+            ->map(fn ($row) => [
+                'id' => $row->hold_code,
+                'user_name' => $row->user_name ?? 'Cashier',
+                'customer_name' => $row->customer_name,
+                'note' => $row->note ?? '',
+                'items' => json_decode($row->items, true) ?? [],
+                'total_items' => (int) $row->total_items,
+                'held_at' => $row->created_at,
+            ]);
 
         return response()->json([
             'status' => 'success',
-            'data' => array_values($heldCarts),
+            'data' => $carts,
         ]);
     }
 
     public function resume(Request $request, $id)
     {
-        $outletId = $request->query('outlet_id', 1);
-        $cacheKey = "pos_held_carts_outlet_{$outletId}";
+        $user = $request->user();
+        $outletId = $user->role === 'super_admin'
+            ? (int) $request->query('outlet_id', $user->outlet_id ?? 1)
+            : (int) ($user->outlet_id ?? 1);
 
-        $heldCarts = Cache::get($cacheKey, []);
+        $row = DB::table('held_carts as hc')
+            ->leftJoin('users as u', 'hc.user_id', '=', 'u.id')
+            ->where('hc.hold_code', $id)
+            ->where('hc.outlet_id', $outletId)
+            ->select('hc.*', 'u.name as user_name')
+            ->first();
 
-        if (!isset($heldCarts[$id])) {
-            return response()->json(['status' => 'error', 'message' => 'Held cart not found or already resumed.'], 404);
+        if (!$row) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Held cart not found or already resumed.',
+            ], 404);
         }
 
-        $cart = $heldCarts[$id];
-        unset($heldCarts[$id]);
-        Cache::put($cacheKey, $heldCarts, now()->addDays(7));
+        DB::table('held_carts')->where('id', $row->id)->delete();
 
         return response()->json([
             'status' => 'success',
             'message' => 'Cart resumed successfully.',
-            'data' => $cart,
+            'data' => [
+                'id' => $row->hold_code,
+                'user_name' => $row->user_name ?? 'Cashier',
+                'customer_name' => $row->customer_name,
+                'note' => $row->note ?? '',
+                'items' => json_decode($row->items, true) ?? [],
+                'total_items' => (int) $row->total_items,
+                'held_at' => $row->created_at,
+            ],
         ]);
     }
 
     public function destroy(Request $request, $id)
     {
-        $outletId = $request->query('outlet_id', 1);
-        $cacheKey = "pos_held_carts_outlet_{$outletId}";
+        $user = $request->user();
+        $outletId = $user->role === 'super_admin'
+            ? (int) $request->query('outlet_id', $user->outlet_id ?? 1)
+            : (int) ($user->outlet_id ?? 1);
 
-        $heldCarts = Cache::get($cacheKey, []);
-
-        if (isset($heldCarts[$id])) {
-            unset($heldCarts[$id]);
-            Cache::put($cacheKey, $heldCarts, now()->addDays(7));
-        }
+        DB::table('held_carts')
+            ->where('hold_code', $id)
+            ->where('outlet_id', $outletId)
+            ->delete();
 
         return response()->json([
             'status' => 'success',

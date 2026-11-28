@@ -8,9 +8,18 @@ use Illuminate\Support\Facades\DB;
 
 class InventoryController extends Controller
 {
+    private function resolveOutletId(Request $request, ?int $requested = null): int
+    {
+        $user = $request->user();
+        if ($user && $user->role !== 'super_admin' && $user->outlet_id) {
+            return (int) $user->outlet_id;
+        }
+        return (int) ($requested ?? $request->query('outlet_id', $user?->outlet_id ?? 1));
+    }
+
     public function balances(Request $request)
     {
-        $outletId = $request->query('outlet_id', 1);
+        $outletId = $this->resolveOutletId($request);
         $status = $request->query('status');
         $search = $request->query('q');
 
@@ -130,7 +139,7 @@ class InventoryController extends Controller
         ]);
 
         $userId = $request->user() ? $request->user()->id : 1;
-        $outletId = $validated['outlet_id'];
+        $outletId = $this->resolveOutletId($request, (int) $validated['outlet_id']);
         $poNumber = $validated['po_number'] ?? ('PO-' . strtoupper(substr(uniqid(), -6)));
 
         DB::transaction(function () use ($validated, $userId, $outletId, $poNumber) {
@@ -201,7 +210,7 @@ class InventoryController extends Controller
         ]);
 
         $userId = $request->user() ? $request->user()->id : 1;
-        $outletId = $validated['outlet_id'];
+        $outletId = $this->resolveOutletId($request, (int) $validated['outlet_id']);
         $productId = $validated['product_id'];
         $qty = $validated['quantity'];
         $isIncrement = $validated['type'] === 'increment';
@@ -256,7 +265,7 @@ class InventoryController extends Controller
 
     public function expired(Request $request)
     {
-        $outletId = $request->query('outlet_id', 1);
+        $outletId = $this->resolveOutletId($request);
         $status = $request->query('status'); // 'expired', 'expiring_soon'
         $search = $request->query('q');
 

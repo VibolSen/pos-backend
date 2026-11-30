@@ -19,7 +19,7 @@ class SettingsController extends Controller
         'receipt_header' => 'Thank you for shopping!',
         'receipt_footer' => 'Please come again!',
         'language' => 'en',
-        'background_color' => '#f8fafc',
+        'background_color' => 'default',
     ];
 
     public function index()

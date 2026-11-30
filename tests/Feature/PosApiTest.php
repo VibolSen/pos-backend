@@ -411,7 +411,7 @@ class PosApiTest extends TestCase
         $this->actingAs($admin)->getJson('/api/v1/settings')
             ->assertStatus(200)
             ->assertJsonPath('data.language', 'en')
-            ->assertJsonPath('data.background_color', '#f8fafc');
+            ->assertJsonPath('data.background_color', 'default');
 
         $this->actingAs($admin)->putJson('/api/v1/settings', [
             'tax_rate' => '10',

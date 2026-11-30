@@ -408,8 +408,27 @@ class PosApiTest extends TestCase
         $this->actingAs($admin)->getJson('/api/v1/reports/financial')->assertStatus(200);
 
         // 5. Settings, Audit Logs & Customer Pickup Orders
-        $this->actingAs($admin)->putJson('/api/v1/settings', ['tax_rate' => '10'])->assertStatus(200);
-        $this->actingAs($admin)->getJson('/api/v1/settings')->assertStatus(200)->assertJsonPath('data.tax_rate', '10');
+        $this->actingAs($admin)->getJson('/api/v1/settings')
+            ->assertStatus(200)
+            ->assertJsonPath('data.language', 'en')
+            ->assertJsonPath('data.background_color', '#f8fafc');
+
+        $this->actingAs($admin)->putJson('/api/v1/settings', [
+            'tax_rate' => '10',
+            'language' => 'km',
+            'background_color' => '#ffffff',
+        ])->assertStatus(200);
+
+        $this->actingAs($admin)->getJson('/api/v1/settings')
+            ->assertStatus(200)
+            ->assertJsonPath('data.tax_rate', '10')
+            ->assertJsonPath('data.language', 'km')
+            ->assertJsonPath('data.background_color', '#ffffff');
+
+        $this->actingAs($admin)->putJson('/api/v1/settings', [
+            'language' => 'fr',
+        ])->assertStatus(422);
+
         $this->actingAs($admin)->getJson('/api/v1/audit-logs')->assertStatus(200);
 
         $this->actingAs($admin)->postJson('/api/v1/customer/orders', [

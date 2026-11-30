@@ -18,6 +18,8 @@ class SettingsController extends Controller
         'loyalty_redeem_rate' => '0.05',
         'receipt_header' => 'Thank you for shopping!',
         'receipt_footer' => 'Please come again!',
+        'language' => 'en',
+        'background_color' => '#f8fafc',
     ];
 
     public function index()
@@ -41,6 +43,8 @@ class SettingsController extends Controller
             'loyalty_redeem_rate' => 'nullable|numeric|min:0',
             'receipt_header' => 'nullable|string|max:500',
             'receipt_footer' => 'nullable|string|max:500',
+            'language' => 'nullable|in:en,km',
+            'background_color' => 'nullable|string|max:32',
         ]);
 
         foreach ($validated as $key => $value) {

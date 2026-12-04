@@ -437,4 +437,37 @@ class PosApiTest extends TestCase
         ])->assertStatus(201);
         $this->actingAs($admin)->getJson('/api/v1/customer/orders')->assertStatus(200);
     }
+
+    public function test_dynamic_role_permissions_can_be_updated_and_enforced(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+        $cashier = User::where('email', 'cashier@pos.com')->firstOrFail();
+
+        // Cashier initially cannot access dashboard summary
+        $this->actingAs($cashier)->getJson('/api/v1/admin/dashboard/summary')->assertStatus(403);
+
+        // Cashier cannot update permissions
+        $this->actingAs($cashier)->putJson('/api/v1/roles/permissions/cashier', [
+            'capabilities' => ['sales.create', 'reports.view'],
+        ])->assertStatus(403);
+
+        // Admin reads available capabilities and grants reports.view to cashier
+        $this->actingAs($admin)->getJson('/api/v1/roles/permissions')
+            ->assertStatus(200)
+            ->assertJsonStructure(['data', 'available_capabilities']);
+
+        $this->actingAs($admin)->putJson('/api/v1/roles/permissions/cashier', [
+            'capabilities' => ['sales.create', 'receipts.print', 'shifts.manage', 'reports.view'],
+        ])->assertStatus(200);
+
+        // Cashier can now access dashboard summary
+        $this->actingAs($cashier)->getJson('/api/v1/admin/dashboard/summary')->assertStatus(200);
+
+        // Revoking reports.view restores 403
+        $this->actingAs($admin)->putJson('/api/v1/roles/permissions/cashier', [
+            'capabilities' => ['sales.create', 'receipts.print', 'shifts.manage'],
+        ])->assertStatus(200);
+
+        $this->actingAs($cashier)->getJson('/api/v1/admin/dashboard/summary')->assertStatus(403);
+    }
 }

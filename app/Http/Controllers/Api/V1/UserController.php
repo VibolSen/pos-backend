@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\AuditLogger;
+use App\Support\RolePermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -50,53 +52,62 @@ class UserController extends Controller
 
     public function permissions()
     {
-        $matrix = [
-            'super_admin' => [
-                'name' => 'Super Admin',
-                'capabilities' => ['sales.create', 'sales.discount', 'sales.void', 'sales.refund', 'catalog.manage', 'inventory.adjust', 'reports.view', 'users.manage', 'settings.manage'],
-            ],
-            'admin' => [
-                'name' => 'Administrator',
-                'capabilities' => ['sales.create', 'sales.discount', 'sales.void', 'sales.refund', 'catalog.manage', 'inventory.adjust', 'reports.view', 'users.manage'],
-            ],
-            'outlet_manager' => [
-                'name' => 'Outlet Manager',
-                'capabilities' => ['sales.create', 'sales.discount', 'sales.void', 'sales.refund', 'catalog.view', 'inventory.adjust', 'reports.view'],
-            ],
-            'supervisor' => [
-                'name' => 'Supervisor',
-                'capabilities' => ['sales.create', 'sales.discount', 'sales.void', 'sales.refund', 'catalog.view', 'inventory.count'],
-            ],
-            'cashier' => [
-                'name' => 'Cashier',
-                'capabilities' => ['sales.create', 'receipts.print', 'shifts.manage'],
-            ],
-            'inventory_clerk' => [
-                'name' => 'Inventory Clerk',
-                'capabilities' => ['catalog.manage', 'inventory.adjust', 'inventory.transfer', 'inventory.count'],
-            ],
-            'accountant' => [
-                'name' => 'Accountant',
-                'capabilities' => ['reports.view', 'reconciliation.manage', 'expenses.view'],
-            ],
-            'customer' => [
-                'name' => 'Customer',
-                'capabilities' => ['catalog.view', 'orders.place', 'profile.manage'],
-            ],
-        ];
+        return response()->json([
+            'status' => 'success',
+            'data' => RolePermissions::matrix(),
+            'available_capabilities' => RolePermissions::ALL_CAPABILITIES,
+        ]);
+    }
+
+    public function updatePermissions(Request $request, string $roleKey)
+    {
+        RolePermissions::ensureSeeded();
+
+        $roleRow = DB::table('roles')->where('key', $roleKey)->first();
+        if (!$roleRow) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Role not found.',
+            ], 404);
+        }
+
+        $validated = $request->validate([
+            'name' => 'sometimes|string|max:100',
+            'capabilities' => 'required|array',
+            'capabilities.*' => ['string', Rule::in(RolePermissions::ALL_CAPABILITIES)],
+        ]);
+
+        $capabilities = array_values(array_unique($validated['capabilities']));
+
+        if ($roleKey === 'super_admin') {
+            $capabilities = RolePermissions::ALL_CAPABILITIES;
+        }
+
+        DB::table('roles')->where('key', $roleKey)->update([
+            'name' => $validated['name'] ?? $roleRow->name,
+            'capabilities' => json_encode($capabilities),
+            'updated_at' => now(),
+        ]);
+
+        AuditLogger::log(
+            $request,
+            'roles.permissions_updated',
+            'roles',
+            $roleRow->id,
+            "Updated permissions for role {$roleKey}"
+        );
 
         return response()->json([
             'status' => 'success',
-            'data' => $matrix,
+            'message' => 'Role permissions updated.',
+            'data' => RolePermissions::matrix(),
+            'available_capabilities' => RolePermissions::ALL_CAPABILITIES,
         ]);
     }
 
     public function store(Request $request)
     {
-        $allowedRoles = [
-            'super_admin', 'admin', 'outlet_manager', 'supervisor',
-            'cashier', 'inventory_clerk', 'accountant', 'customer'
-        ];
+        $allowedRoles = RolePermissions::roleKeys();
 
         $validated = $request->validate([
             'name' => 'required|string|max:255',
@@ -128,10 +139,7 @@ class UserController extends Controller
 
     public function update(Request $request, $id)
     {
-        $allowedRoles = [
-            'super_admin', 'admin', 'outlet_manager', 'supervisor',
-            'cashier', 'inventory_clerk', 'accountant', 'customer'
-        ];
+        $allowedRoles = RolePermissions::roleKeys();
 
         $validated = $request->validate([
             'name' => 'sometimes|string|max:255',

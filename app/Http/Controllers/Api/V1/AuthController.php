@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Support\RolePermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
@@ -33,19 +34,25 @@ class AuthController extends Controller
         }
 
         $token = $user->createToken('pos_token')->plainTextToken;
+        $userData = $user->toArray();
+        $userData['capabilities'] = RolePermissions::capabilitiesFor($user->role);
 
         return response()->json([
             'status' => 'success',
-            'user' => $user,
+            'user' => $userData,
             'token' => $token,
         ]);
     }
 
     public function me(Request $request)
     {
+        $user = $request->user();
+        $userData = $user->toArray();
+        $userData['capabilities'] = RolePermissions::capabilitiesFor($user->role);
+
         return response()->json([
             'status' => 'success',
-            'user' => $request->user(),
+            'user' => $userData,
         ]);
     }
 

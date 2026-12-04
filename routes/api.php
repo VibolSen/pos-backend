@@ -41,8 +41,8 @@ Route::prefix('v1')->group(function () {
         Route::post('/customer/orders', [CustomerOrderController::class, 'store']);
         Route::post('/auth/logout', [AuthController::class, 'logout']);
 
-        // Admin Dashboard Analytics (Restricted to Admin, Super Admin, Outlet Manager, Accountant)
-        Route::middleware('role:admin,super_admin,outlet_manager,accountant')->group(function () {
+        // Admin Dashboard Analytics & Financial Reports
+        Route::middleware('permission:reports.view,expenses.view')->group(function () {
             Route::get('/admin/dashboard/summary', [DashboardController::class, 'summary']);
             Route::get('/admin/dashboard/widgets', [DashboardController::class, 'widgets']);
             Route::get('/admin/dashboard/charts', [DashboardController::class, 'charts']);
@@ -53,8 +53,8 @@ Route::prefix('v1')->group(function () {
             Route::delete('/expenses/{id}', [ExpenseController::class, 'destroy']);
         });
 
-        // Peoples & Operations (Restricted to Admin, Super Admin, Outlet Manager)
-        Route::middleware('role:admin,super_admin,outlet_manager')->group(function () {
+        // Peoples & Operations
+        Route::middleware('permission:operations.manage')->group(function () {
             // Customers
             Route::get('/customers', [CustomerController::class, 'index']);
             Route::post('/customers', [CustomerController::class, 'store']);
@@ -89,13 +89,15 @@ Route::prefix('v1')->group(function () {
             Route::post('/promotions', [PromotionController::class, 'store']);
             Route::put('/promotions/{id}', [PromotionController::class, 'update']);
             Route::delete('/promotions/{id}', [PromotionController::class, 'destroy']);
+        });
 
-            // System Settings
+        // System Settings
+        Route::middleware('permission:settings.manage')->group(function () {
             Route::put('/settings', [SettingsController::class, 'update']);
         });
 
-        // Inventory Operations (Restricted to Admin, Super Admin, Outlet Manager, Inventory Clerk)
-        Route::middleware('role:admin,super_admin,outlet_manager,inventory_clerk')->group(function () {
+        // Inventory Operations & Catalog Taxonomies
+        Route::middleware('permission:inventory.adjust,catalog.manage')->group(function () {
             Route::get('/inventory/balances', [InventoryController::class, 'balances']);
             Route::get('/inventory/movements', [InventoryController::class, 'movements']);
             Route::get('/inventory/expired', [InventoryController::class, 'expired']);
@@ -126,15 +128,16 @@ Route::prefix('v1')->group(function () {
         });
 
         // Bulk Spreadsheet Import (Products/Categories/Brands/Customers/Suppliers/Employees)
-        Route::middleware('role:admin,super_admin,outlet_manager,inventory_clerk')->group(function () {
+        Route::middleware('permission:inventory.adjust,catalog.manage')->group(function () {
             Route::post('/import/{resource}', [ImportController::class, 'import']);
         });
 
-        // User & Staff RBAC Management (Restricted to Admin & Super Admin)
-        Route::middleware('role:admin,super_admin')->group(function () {
+        // User & Staff RBAC Management
+        Route::middleware('permission:users.manage')->group(function () {
             Route::get('/audit-logs', [AuditLogController::class, 'index']);
             Route::get('/users', [UserController::class, 'index']);
             Route::get('/roles/permissions', [UserController::class, 'permissions']);
+            Route::put('/roles/permissions/{role}', [UserController::class, 'updatePermissions']);
             Route::post('/users', [UserController::class, 'store']);
             Route::put('/users/{id}', [UserController::class, 'update']);
             Route::post('/users/{id}/reset-password', [UserController::class, 'resetPassword']);
@@ -149,8 +152,8 @@ Route::prefix('v1')->group(function () {
         Route::get('/products/{id}', [ProductController::class, 'show']);
         Route::get('/barcodes/{code}', [ProductController::class, 'showByBarcode']);
 
-        // Product Catalog Management (Restricted to Inventory Clerk, Outlet Manager, Admin, Super Admin)
-        Route::middleware('role:inventory_clerk,outlet_manager,admin,super_admin')->group(function () {
+        // Product Catalog Management
+        Route::middleware('permission:catalog.manage')->group(function () {
             Route::post('/products', [ProductController::class, 'store']);
             Route::put('/products/{id}', [ProductController::class, 'update']);
             Route::delete('/products/{id}', [ProductController::class, 'destroy']);
@@ -162,7 +165,7 @@ Route::prefix('v1')->group(function () {
         Route::post('/shifts/{id}/cash-movement', [ShiftController::class, 'cashMovement']);
         Route::post('/shifts/{id}/close', [ShiftController::class, 'close']);
 
-        Route::middleware('role:admin,super_admin,outlet_manager,supervisor,accountant')->group(function () {
+        Route::middleware('permission:reports.view,sales.void')->group(function () {
             Route::get('/shifts', [ShiftController::class, 'index']);
             Route::get('/shifts/{id}/z-report', [ShiftController::class, 'zReport']);
         });
@@ -173,8 +176,8 @@ Route::prefix('v1')->group(function () {
         Route::post('/carts/held/{id}/resume', [CartController::class, 'resume']);
         Route::delete('/carts/held/{id}', [CartController::class, 'destroy']);
 
-        // Checkout & Sales (Restricted to Cashier, Supervisor, Manager, Admin, Super Admin)
-        Route::middleware('role:cashier,supervisor,outlet_manager,admin,super_admin')->group(function () {
+        // Checkout & Sales
+        Route::middleware('permission:sales.create')->group(function () {
             Route::post('/promotions/validate', [PromotionController::class, 'validateCode']);
             Route::get('/pos/customers', [CustomerController::class, 'index']);
             Route::get('/sales', [SaleController::class, 'index']);
@@ -182,8 +185,8 @@ Route::prefix('v1')->group(function () {
             Route::post('/sales', [CheckoutController::class, 'store']);
         });
 
-        // Refunds & Voids (Restricted to Supervisor, Outlet Manager, Admin, Super Admin)
-        Route::middleware('role:supervisor,outlet_manager,admin,super_admin')->group(function () {
+        // Refunds & Voids
+        Route::middleware('permission:sales.refund,sales.void')->group(function () {
             Route::post('/sales/{id}/refund', [SaleController::class, 'refund']);
             Route::post('/sales/{id}/void', [SaleController::class, 'void']);
         });

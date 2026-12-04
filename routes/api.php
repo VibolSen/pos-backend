@@ -179,6 +179,7 @@ Route::prefix('v1')->group(function () {
         // Checkout & Sales
         Route::middleware('permission:sales.create')->group(function () {
             Route::post('/promotions/validate', [PromotionController::class, 'validateCode']);
+            Route::post('/promotions/evaluate', [PromotionController::class, 'evaluate']);
             Route::get('/pos/customers', [CustomerController::class, 'index']);
             Route::get('/sales', [SaleController::class, 'index']);
             Route::get('/sales/{id}', [SaleController::class, 'show']);

@@ -470,4 +470,76 @@ class PosApiTest extends TestCase
 
         $this->actingAs($cashier)->getJson('/api/v1/admin/dashboard/summary')->assertStatus(403);
     }
+
+    public function test_real_world_promotions_bogo_product_category_and_events(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+
+        $catId = DB::table('categories')->insertGetId([
+            'name' => 'Bakery',
+            'slug' => 'bakery-promo-test',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $pancakeId = DB::table('products')->insertGetId([
+            'category_id' => $catId,
+            'name' => 'Pancake',
+            'sku' => 'PAN-001',
+            'selling_price' => 5.00,
+            'cost_price' => 2.00,
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $drinkId = DB::table('products')->insertGetId([
+            'name' => 'Iced Tea',
+            'sku' => 'DRK-001',
+            'selling_price' => 2.50,
+            'cost_price' => 0.80,
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // 1. Auto-apply Event 10% off Bakery category
+        $this->actingAs($admin)->postJson('/api/v1/promotions', [
+            'name' => 'Happy Hour Bakery',
+            'type' => 'percentage',
+            'scope' => 'category',
+            'target_ids' => [$catId],
+            'value' => 10,
+            'auto_apply' => true,
+            'event_name' => 'Happy Hour',
+            'is_active' => true,
+        ])->assertStatus(201);
+
+        // 2. BOGO: Buy 1 Pancake, Get 1 Iced Tea Free (auto-apply)
+        $this->actingAs($admin)->postJson('/api/v1/promotions', [
+            'name' => 'Buy Pancake Free Drink',
+            'type' => 'bogo',
+            'scope' => 'product',
+            'target_ids' => [$pancakeId],
+            'buy_qty' => 1,
+            'get_qty' => 1,
+            'reward_product_id' => $drinkId,
+            'value' => 100,
+            'auto_apply' => true,
+            'is_active' => true,
+        ])->assertStatus(201);
+
+        // Evaluate cart with 1 Pancake ($5) + 1 Iced Tea ($2.50):
+        // Bakery 10% off Pancake = $0.50, Free Iced Tea = $2.50 => total $3.00 discount
+        $evalRes = $this->actingAs($admin)->postJson('/api/v1/promotions/evaluate', [
+            'items' => [
+                ['product_id' => $pancakeId, 'quantity' => 1],
+                ['product_id' => $drinkId, 'quantity' => 1],
+            ],
+        ])->assertStatus(200);
+
+        $evalRes->assertJsonPath('data.discount_amount', 3);
+        $this->assertCount(1, $evalRes->json('data.free_items'));
+        $this->assertEquals('Iced Tea', $evalRes->json('data.free_items.0.product_name'));
+    }
 }

@@ -2,41 +2,51 @@
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Api\V1\AuditLogController;
 use App\Http\Controllers\Api\V1\AuthController;
-use App\Http\Controllers\Api\V1\ProductController;
-use App\Http\Controllers\Api\V1\CheckoutController;
-use App\Http\Controllers\Api\V1\DashboardController;
-use App\Http\Controllers\Api\V1\ShiftController;
-use App\Http\Controllers\Api\V1\CartController;
-use App\Http\Controllers\Api\V1\UserController;
-use App\Http\Controllers\Api\V1\InventoryController;
-use App\Http\Controllers\Api\V1\CategoryController;
+use App\Http\Controllers\Api\V1\BatchController;
 use App\Http\Controllers\Api\V1\BrandController;
+use App\Http\Controllers\Api\V1\CartController;
+use App\Http\Controllers\Api\V1\CategoryController;
+use App\Http\Controllers\Api\V1\CheckoutController;
 use App\Http\Controllers\Api\V1\CustomerController;
-use App\Http\Controllers\Api\V1\SupplierController;
-use App\Http\Controllers\Api\V1\OutletController;
+use App\Http\Controllers\Api\V1\CustomerOrderController;
+use App\Http\Controllers\Api\V1\DashboardController;
 use App\Http\Controllers\Api\V1\DepartmentController;
 use App\Http\Controllers\Api\V1\EmployeeController;
-use App\Http\Controllers\Api\V1\ImportController;
-use App\Http\Controllers\Api\V1\SaleController;
-use App\Http\Controllers\Api\V1\StockTransferController;
-use App\Http\Controllers\Api\V1\PurchaseOrderController;
-use App\Http\Controllers\Api\V1\ReportController;
-use App\Http\Controllers\Api\V1\PromotionController;
-use App\Http\Controllers\Api\V1\SettingsController;
+use App\Http\Controllers\Api\V1\EmvPaymentController;
 use App\Http\Controllers\Api\V1\ExpenseController;
-use App\Http\Controllers\Api\V1\AuditLogController;
-use App\Http\Controllers\Api\V1\CustomerOrderController;
+use App\Http\Controllers\Api\V1\GiftCardController;
+use App\Http\Controllers\Api\V1\ImportController;
+use App\Http\Controllers\Api\V1\InventoryController;
+use App\Http\Controllers\Api\V1\OfflineSyncController;
+use App\Http\Controllers\Api\V1\OutletController;
+use App\Http\Controllers\Api\V1\ProductController;
+use App\Http\Controllers\Api\V1\PromotionController;
+use App\Http\Controllers\Api\V1\PurchaseOrderController;
+use App\Http\Controllers\Api\V1\ReceiptDispatchController;
+use App\Http\Controllers\Api\V1\ReportController;
+use App\Http\Controllers\Api\V1\SaleController;
+use App\Http\Controllers\Api\V1\SettingsController;
+use App\Http\Controllers\Api\V1\ShiftController;
+use App\Http\Controllers\Api\V1\StockTransferController;
+use App\Http\Controllers\Api\V1\SupplierController;
+use App\Http\Controllers\Api\V1\UserController;
 
 Route::prefix('v1')->group(function () {
     // Auth Routes
     Route::post('/auth/login', [AuthController::class, 'login']);
+    Route::post('/auth/pin-login', [AuthController::class, 'pinLogin']);
+    Route::post('/auth/biometric-login', [AuthController::class, 'biometricLogin']);
 
     // Protected POS API Routes
     Route::middleware('auth:sanctum')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::put('/me/profile', [SettingsController::class, 'updateProfile']);
+        Route::get('/auth/biometrics', [AuthController::class, 'listBiometrics']);
+        Route::post('/auth/biometrics/register', [AuthController::class, 'registerBiometric']);
         Route::get('/settings', [SettingsController::class, 'index']);
+        Route::get('/reports/leaderboard', [ReportController::class, 'leaderboard']);
         Route::get('/customer/orders', [CustomerOrderController::class, 'myOrders']);
         Route::post('/customer/orders', [CustomerOrderController::class, 'store']);
         Route::post('/auth/logout', [AuthController::class, 'logout']);
@@ -101,6 +111,9 @@ Route::prefix('v1')->group(function () {
             Route::get('/inventory/balances', [InventoryController::class, 'balances']);
             Route::get('/inventory/movements', [InventoryController::class, 'movements']);
             Route::get('/inventory/expired', [InventoryController::class, 'expired']);
+            Route::get('/inventory/batches', [BatchController::class, 'index']);
+            Route::post('/inventory/batches', [BatchController::class, 'store']);
+            Route::put('/inventory/batches/{id}', [BatchController::class, 'update']);
             Route::post('/inventory/receive', [InventoryController::class, 'receive']);
             Route::post('/inventory/adjust', [InventoryController::class, 'adjust']);
             Route::get('/inventory/transfers', [StockTransferController::class, 'index']);
@@ -151,6 +164,14 @@ Route::prefix('v1')->group(function () {
         Route::get('/products', [ProductController::class, 'index']);
         Route::get('/products/{id}', [ProductController::class, 'show']);
         Route::get('/barcodes/{code}', [ProductController::class, 'showByBarcode']);
+        Route::get('/inventory/sync', [OfflineSyncController::class, 'syncInventory']);
+
+        // Gift Cards
+        Route::get('/gift-cards', [GiftCardController::class, 'index']);
+        Route::get('/gift-cards/code/{code}', [GiftCardController::class, 'lookup']);
+        Route::post('/gift-cards', [GiftCardController::class, 'store']);
+        Route::post('/gift-cards/{id}/topup', [GiftCardController::class, 'topup']);
+        Route::post('/gift-cards/{id}/redeem', [GiftCardController::class, 'redeem']);
 
         // Product Catalog Management
         Route::middleware('permission:catalog.manage')->group(function () {
@@ -184,6 +205,11 @@ Route::prefix('v1')->group(function () {
             Route::get('/sales', [SaleController::class, 'index']);
             Route::get('/sales/{id}', [SaleController::class, 'show']);
             Route::post('/sales', [CheckoutController::class, 'store']);
+            Route::post('/sales/sync', [OfflineSyncController::class, 'syncSales']);
+            Route::post('/sales/{id}/dispatch-receipt', [ReceiptDispatchController::class, 'dispatchReceipt']);
+            Route::post('/sales/{id}/print-escpos', [ReceiptDispatchController::class, 'printEscPos']);
+            Route::post('/payments/emv/authorize', [EmvPaymentController::class, 'authorizePayment']);
+            Route::get('/payments/emv/{reference}', [EmvPaymentController::class, 'status']);
         });
 
         // Refunds & Voids

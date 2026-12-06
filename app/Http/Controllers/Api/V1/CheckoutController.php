@@ -29,13 +29,15 @@ class CheckoutController extends Controller
             'items.*.quantity' => 'required|numeric|min:0.01',
             'tender_type' => 'required|string',
             'payments' => 'nullable|array|min:1',
-            'payments.*.tender_type' => 'required_with:payments|string|in:cash,khqr,aba_payway',
+            'payments.*.tender_type' => 'required_with:payments|string|in:cash,khqr,aba_payway,card,gift_card',
             'payments.*.amount' => 'required_with:payments|numeric|min:0.01',
             'currency' => 'nullable|string|in:USD,KHR',
             'tax_total' => 'nullable|numeric|min:0',
             'discount_total' => 'nullable|numeric|min:0',
             'customer_id' => 'nullable|integer|exists:customers,id',
             'redeem_points' => 'nullable|integer|min:0',
+            'gift_card_code' => 'nullable|string|max:64',
+            'emv_reference' => 'nullable|string|max:64',
         ]);
 
         try {

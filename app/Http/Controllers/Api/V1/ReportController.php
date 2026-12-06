@@ -122,4 +122,70 @@ class ReportController extends Controller
             ],
         ]);
     }
+
+    /**
+     * GET /api/v1/reports/leaderboard
+     * Gamified staff performance leaderboard & achievement badges.
+     */
+    public function leaderboard(Request $request)
+    {
+        $from = $request->query('from', now()->startOfMonth()->toDateString());
+        $to = $request->query('to', now()->toDateString());
+        $outletId = $request->query('outlet_id');
+
+        $query = DB::table('sales as s')
+            ->join('users as u', 's.user_id', '=', 'u.id')
+            ->where('s.status', 'completed')
+            ->whereDate('s.created_at', '>=', $from)
+            ->whereDate('s.created_at', '<=', $to);
+
+        if ($outletId) {
+            $query->where('s.outlet_id', (int) $outletId);
+        }
+
+        $rows = $query
+            ->selectRaw('u.id as user_id, u.name, u.role, COUNT(*) as orders_count, SUM(s.grand_total) as total_sales, AVG(s.grand_total) as avg_ticket')
+            ->groupBy('u.id', 'u.name', 'u.role')
+            ->orderByDesc('total_sales')
+            ->limit(15)
+            ->get()
+            ->values()
+            ->map(function ($row, $index) {
+                $orders = (int) $row->orders_count;
+                $sales = round((float) $row->total_sales, 2);
+                $avg = round((float) $row->avg_ticket, 2);
+                $badges = [];
+                if ($index === 0 && $sales > 0) {
+                    $badges[] = 'Top Seller';
+                }
+                if ($orders >= 10) {
+                    $badges[] = 'Speed Star';
+                }
+                if ($avg >= 20) {
+                    $badges[] = 'High Ticket';
+                }
+                if ($sales >= 100) {
+                    $badges[] = 'Century Club';
+                }
+
+                return [
+                    'rank' => $index + 1,
+                    'user_id' => (int) $row->user_id,
+                    'name' => $row->name,
+                    'role' => $row->role,
+                    'orders_count' => $orders,
+                    'total_sales' => $sales,
+                    'avg_ticket' => $avg,
+                    'badges' => $badges,
+                ];
+            });
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'range' => ['from' => $from, 'to' => $to],
+                'leaders' => $rows,
+            ],
+        ]);
+    }
 }

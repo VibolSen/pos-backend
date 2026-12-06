@@ -95,7 +95,9 @@ class PurchaseOrderController extends Controller
         $user = $request->user();
         $outletId = $validated['outlet_id'] ?? $user->outlet_id ?? 1;
         $status = $validated['status'] ?? 'ordered';
-        $poNumber = 'PO-' . date('ymd') . '-' . strtoupper(substr(uniqid(), -4));
+        $settings = SettingsController::allSettings();
+        $poPrefix = trim((string) ($settings['po_prefix'] ?? 'PO-')) ?: 'PO-';
+        $poNumber = $poPrefix . date('ymd') . '-' . strtoupper(substr(uniqid(), -4));
 
         $orderId = DB::transaction(function () use ($validated, $user, $outletId, $status, $poNumber) {
             $total = 0;

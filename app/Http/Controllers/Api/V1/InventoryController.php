@@ -22,6 +22,8 @@ class InventoryController extends Controller
         $outletId = $this->resolveOutletId($request);
         $status = $request->query('status');
         $search = $request->query('q');
+        $settings = SettingsController::allSettings();
+        $defaultLowStock = (int) ($settings['low_stock_threshold'] ?? 10);
 
         $query = DB::table('inventory_balances as ib')
             ->join('products as p', 'ib.product_id', '=', 'p.id')
@@ -38,7 +40,7 @@ class InventoryController extends Controller
         }
 
         if ($status === 'low_stock') {
-            $query->whereRaw('ib.on_hand <= p.min_reorder_point');
+            $query->whereRaw('ib.on_hand <= COALESCE(NULLIF(p.min_reorder_point, 0), ?)', [$defaultLowStock]);
         } elseif ($status === 'out_of_stock') {
             $query->where('ib.on_hand', '<=', 0);
         } elseif ($status === 'in_stock') {
@@ -61,7 +63,7 @@ class InventoryController extends Controller
                 'ib.on_hand',
                 'ib.reserved',
                 DB::raw('(ib.on_hand - ib.reserved) as available'),
-                DB::raw('CASE WHEN ib.on_hand <= p.min_reorder_point THEN 1 ELSE 0 END as is_low_stock')
+                DB::raw("CASE WHEN ib.on_hand <= COALESCE(NULLIF(p.min_reorder_point, 0), {$defaultLowStock}) THEN 1 ELSE 0 END as is_low_stock")
             )
             ->orderBy('p.name', 'asc')
             ->get();
@@ -140,7 +142,9 @@ class InventoryController extends Controller
 
         $userId = $request->user() ? $request->user()->id : 1;
         $outletId = $this->resolveOutletId($request, (int) $validated['outlet_id']);
-        $poNumber = $validated['po_number'] ?? ('PO-' . strtoupper(substr(uniqid(), -6)));
+        $settings = SettingsController::allSettings();
+        $poPrefix = trim((string) ($settings['po_prefix'] ?? 'PO-')) ?: 'PO-';
+        $poNumber = $validated['po_number'] ?? ($poPrefix . strtoupper(substr(uniqid(), -6)));
 
         DB::transaction(function () use ($validated, $userId, $outletId, $poNumber) {
             foreach ($validated['items'] as $item) {
@@ -269,8 +273,10 @@ class InventoryController extends Controller
         $status = $request->query('status'); // 'expired', 'expiring_soon'
         $search = $request->query('q');
 
+        $settings = SettingsController::allSettings();
+        $expiryAlertDays = max(1, (int) ($settings['expiry_alert_days'] ?? 30));
         $today = now()->toDateString();
-        $soonThreshold = now()->addDays(30)->toDateString();
+        $soonThreshold = now()->addDays($expiryAlertDays)->toDateString();
 
         $query = DB::table('products as p')
             ->leftJoin('inventory_balances as ib', function ($join) use ($outletId) {

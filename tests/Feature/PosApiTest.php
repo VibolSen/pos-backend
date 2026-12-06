@@ -542,4 +542,214 @@ class PosApiTest extends TestCase
         $this->assertCount(1, $evalRes->json('data.free_items'));
         $this->assertEquals('Iced Tea', $evalRes->json('data.free_items.0.product_name'));
     }
+
+    public function test_dynamic_settings_persistence_and_checkout_enforcement(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+        $outletId = DB::table('outlets')->value('id');
+        $registerId = DB::table('registers')->value('id');
+        $product = DB::table('products')->where('sku', 'BEV-AME-01')->first();
+
+        // 1. Update dynamic settings across groups
+        $this->actingAs($admin)->putJson('/api/v1/settings', [
+            'store_name' => 'Phnom Penh Coffee Roasters',
+            'tax_id' => 'K001-99887766',
+            'receipt_prefix' => 'INV-',
+            'po_prefix' => 'PORD-',
+            'require_open_shift' => '1',
+            'allow_negative_stock' => '0',
+            'enable_khqr' => '0',
+            'low_stock_threshold' => '15',
+            'expiry_alert_days' => '45',
+        ])->assertStatus(200)
+          ->assertJsonPath('data.store_name', 'Phnom Penh Coffee Roasters')
+          ->assertJsonPath('data.receipt_prefix', 'INV-')
+          ->assertJsonPath('data.allow_negative_stock', '0');
+
+        // 2. Verify GET /settings returns persisted values
+        $this->actingAs($admin)->getJson('/api/v1/settings')
+            ->assertStatus(200)
+            ->assertJsonPath('data.tax_id', 'K001-99887766')
+            ->assertJsonPath('data.po_prefix', 'PORD-');
+
+        // 3. Enforce require_open_shift: checkout without shift_id fails
+        $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'idempotency_key' => 'dyn-no-shift-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'tender_type' => 'cash',
+        ])->assertStatus(400);
+
+        // Open a shift
+        $shiftRes = $this->actingAs($admin)->postJson('/api/v1/shifts/open', [
+            'opening_float' => 50,
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+        ])->assertStatus(201);
+        $shiftId = $shiftRes->json('data.id');
+
+        // 4. Enforce disabled tender (enable_khqr = '0')
+        $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'shift_id' => $shiftId,
+            'idempotency_key' => 'dyn-disabled-khqr-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'tender_type' => 'khqr',
+        ])->assertStatus(400);
+
+        // 5. Enforce allow_negative_stock = '0' (request 999 > 100 on_hand)
+        $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'shift_id' => $shiftId,
+            'idempotency_key' => 'dyn-neg-stock-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 999]],
+            'tender_type' => 'cash',
+        ])->assertStatus(400);
+
+        // 6. Valid sale uses dynamic receipt_prefix ('INV-')
+        $okSale = $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'shift_id' => $shiftId,
+            'idempotency_key' => 'dyn-ok-sale-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 2]],
+            'tender_type' => 'cash',
+        ])->assertStatus(201);
+
+        $this->assertStringStartsWith('INV-', $okSale->json('data.sale.receipt_number'));
+    }
+
+    public function test_advanced_pos_features_end_to_end(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+        $outletId = DB::table('outlets')->value('id');
+        $registerId = DB::table('registers')->value('id');
+        $product = DB::table('products')->where('sku', 'BEV-AME-01')->first();
+
+        // 1. PIN login & Biometric login
+        $this->actingAs($admin)->putJson("/api/v1/users/{$admin->id}", [
+            'name' => $admin->name,
+            'role' => $admin->role,
+            'pin_code' => '4321',
+        ])->assertStatus(200);
+
+        $this->postJson('/api/v1/auth/pin-login', ['pin_code' => '4321'])
+            ->assertStatus(200)
+            ->assertJsonPath('user.email', 'superadmin@pos.com');
+
+        $this->actingAs($admin)->postJson('/api/v1/auth/biometrics/register', [
+            'credential_id' => 'cred-terminal-01',
+            'public_key' => 'pk_test_123',
+            'device_name' => 'Register #1',
+        ])->assertStatus(201);
+
+        $this->postJson('/api/v1/auth/biometric-login', [
+            'credential_id' => 'cred-terminal-01',
+        ])->assertStatus(200)->assertJsonPath('user.email', 'superadmin@pos.com');
+
+        // 2. Product Batches / Lots / Serials
+        $this->actingAs($admin)->postJson('/api/v1/inventory/batches', [
+            'outlet_id' => $outletId,
+            'product_id' => $product->id,
+            'batch_number' => 'BATCH-2026-01',
+            'lot_number' => 'LOT-A9',
+            'serial_number' => 'SN-0001',
+            'quantity' => 50,
+            'expiry_date' => now()->addMonths(6)->toDateString(),
+        ])->assertStatus(201);
+
+        $this->actingAs($admin)->getJson('/api/v1/inventory/batches?q=LOT-A9')
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'data');
+
+        // 3. Gift Cards issue, lookup & checkout redemption
+        $gcRes = $this->actingAs($admin)->postJson('/api/v1/gift-cards', [
+            'code' => 'GC-VIP-100',
+            'initial_balance' => 25.00,
+        ])->assertStatus(201);
+        $this->assertEquals('GC-VIP-100', $gcRes->json('data.code'));
+
+        $this->actingAs($admin)->getJson('/api/v1/gift-cards/code/GC-VIP-100')
+            ->assertStatus(200)
+            ->assertJsonPath('data.card.current_balance', 25);
+
+        $gcSale = $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => $outletId,
+            'register_id' => $registerId,
+            'idempotency_key' => 'gc-sale-1',
+            'items' => [['product_id' => $product->id, 'quantity' => 2]],
+            'tender_type' => 'gift_card',
+            'gift_card_code' => 'GC-VIP-100',
+        ])->assertStatus(201);
+        $saleId = $gcSale->json('data.sale.id');
+
+        $this->actingAs($admin)->getJson('/api/v1/gift-cards/code/GC-VIP-100')
+            ->assertStatus(200)
+            ->assertJsonPath('data.card.current_balance', 20);
+
+        // 4. EMV P2PE Terminal Authorize (Approved & Declined)
+        $this->actingAs($admin)->postJson('/api/v1/payments/emv/authorize', [
+            'outlet_id' => $outletId,
+            'amount' => 12.50,
+            'entry_mode' => 'contactless',
+            'card_brand' => 'VISA',
+            'card_last4' => '4242',
+        ])->assertStatus(200)->assertJsonPath('data.status', 'approved');
+
+        $this->actingAs($admin)->postJson('/api/v1/payments/emv/authorize', [
+            'outlet_id' => $outletId,
+            'amount' => 12.50,
+            'simulate_decline' => true,
+        ])->assertStatus(402)->assertJsonPath('data.status', 'declined');
+
+        // 5. Offline Delta Sync & Offline Sales Queue Reconciliation
+        $this->actingAs($admin)->getJson("/api/v1/inventory/sync?outlet_id={$outletId}")
+            ->assertStatus(200)
+            ->assertJsonStructure(['data' => ['server_time', 'products', 'categories', 'settings']]);
+
+        $syncRes = $this->actingAs($admin)->postJson('/api/v1/sales/sync', [
+            'sales' => [
+                [
+                    'outlet_id' => $outletId,
+                    'register_id' => $registerId,
+                    'idempotency_key' => 'offline-sale-001',
+                    'items' => [['product_id' => $product->id, 'quantity' => 1]],
+                    'tender_type' => 'cash',
+                ],
+                [
+                    'outlet_id' => $outletId,
+                    'register_id' => $registerId,
+                    'idempotency_key' => 'gc-sale-1', // duplicate
+                    'items' => [['product_id' => $product->id, 'quantity' => 1]],
+                    'tender_type' => 'cash',
+                ],
+            ],
+        ])->assertStatus(200);
+        $this->assertCount(1, $syncRes->json('data.synced'));
+        $this->assertCount(1, $syncRes->json('data.duplicates'));
+
+        // 6. Digital Receipt Dispatch (Email & SMS) + ESC/POS Raw Print
+        $this->actingAs($admin)->postJson("/api/v1/sales/{$saleId}/dispatch-receipt", [
+            'channel' => 'email',
+            'recipient' => 'customer@example.com',
+        ])->assertStatus(200);
+
+        $this->actingAs($admin)->postJson("/api/v1/sales/{$saleId}/dispatch-receipt", [
+            'channel' => 'sms',
+            'recipient' => '+85512345678',
+        ])->assertStatus(200);
+
+        $this->actingAs($admin)->postJson("/api/v1/sales/{$saleId}/print-escpos", [
+            'open_drawer' => true,
+        ])->assertStatus(200)
+          ->assertJsonStructure(['data' => ['receipt_number', 'bytes_length', 'escpos_base64']]);
+
+        // 7. Staff Performance Leaderboard
+        $this->actingAs($admin)->getJson('/api/v1/reports/leaderboard')
+            ->assertStatus(200)
+            ->assertJsonPath('data.leaders.0.name', $admin->name);
+    }
 }

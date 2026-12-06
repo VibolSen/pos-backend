@@ -45,10 +45,13 @@ class DashboardController extends Controller
             ->selectRaw('COALESCE(SUM(quantity_change * COALESCE(unit_cost, 0)), 0) as total')
             ->value('total');
 
+        $settings = SettingsController::allSettings();
+        $defaultLowStock = (int) ($settings['low_stock_threshold'] ?? 10);
+
         $lowStockCount = DB::table('inventory_balances as ib')
             ->join('products as p', 'ib.product_id', '=', 'p.id')
             ->where('ib.outlet_id', $outletId)
-            ->whereRaw('ib.on_hand <= p.min_reorder_point')
+            ->whereRaw('ib.on_hand <= COALESCE(NULLIF(p.min_reorder_point, 0), ?)', [$defaultLowStock])
             ->count();
 
         $ordersCount = DB::table('sales')
@@ -114,10 +117,13 @@ class DashboardController extends Controller
             ->limit(5)
             ->get();
 
+        $settings = SettingsController::allSettings();
+        $defaultLowStock = (int) ($settings['low_stock_threshold'] ?? 10);
+
         $lowStockProducts = DB::table('inventory_balances as ib')
             ->join('products as p', 'ib.product_id', '=', 'p.id')
             ->where('ib.outlet_id', $outletId)
-            ->whereRaw('ib.on_hand <= p.min_reorder_point')
+            ->whereRaw('ib.on_hand <= COALESCE(NULLIF(p.min_reorder_point, 0), ?)', [$defaultLowStock])
             ->select('p.id', 'p.name', 'p.sku', 'ib.on_hand as in_stock')
             ->orderBy('ib.on_hand', 'asc')
             ->limit(5)

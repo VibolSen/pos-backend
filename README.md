@@ -1,59 +1,95 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# POS System Management — Backend API (`pos-backend`)
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+RESTful backend API for a full-stack **Point of Sale (POS) & Retail Back-Office Management System** built with **Laravel 13**, **PHP 8.2+**, and **Laravel Sanctum 4**, localized for Cambodia (**USD / KHR** dual currency, **KHQR**, **ABA PayWay**, **EMV Card**, **Gift Cards**, and **English / Khmer** settings).
 
-## About Laravel
+> **Frontend Companion Repository:** [VibolSen/pos-frontend](https://github.com/VibolSen/pos-frontend)
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+---
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+## Key Features
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+- **Authentication & Fast Terminal Access**
+  - Token-based authentication via Laravel Sanctum (`POST /api/v1/auth/login`, `/me`, `/auth/logout`)
+  - Fast cashier PIN login & switch (`POST /api/v1/auth/pin-login`) and supervisor PIN override (`POST /api/v1/auth/verify-pin`)
+  - Biometric / Passkey terminal enrollment & unlock (`GET/POST /api/v1/auth/biometrics`, `POST /api/v1/auth/biometric-login`)
+- **Dynamic RBAC (8 Roles, 19 Capabilities)**
+  - Roles: `super_admin`, `admin`, `outlet_manager`, `supervisor`, `cashier`, `inventory_clerk`, `accountant`, `customer`
+  - Editable permission matrix persisted in the `roles` table (`GET/PUT /api/v1/roles/permissions/{role}`)
+- **POS Checkout, Payments & Promotions**
+  - Idempotent checkout (`POST /api/v1/sales`) with server-side totals, tax mode (`exclusive` / `inclusive`), loyalty points earn/redeem, and stock locking
+  - Split payments across **Cash**, **KHQR**, **ABA PayWay**, **EMV Card**, and **Gift Cards**
+  - P2PE EMV terminal authorization (`POST /api/v1/payments/emv/authorize`)
+  - Gift card issuance, lookup, top-up, and redemption (`/api/v1/gift-cards`)
+  - Promotion engine supporting coupon codes, percentage/fixed discounts, BOGO, and category/product/event auto-apply (`/api/v1/promotions/evaluate`)
+  - Held carts, refunds, and voids with automatic inventory restoration
+- **Offline-First Synchronization**
+  - Delta catalog/inventory/settings sync (`GET /api/v1/inventory/sync`)
+  - Batch offline transaction queue reconciliation with duplicate & conflict reporting (`POST /api/v1/sales/sync`)
+- **Inventory, Batches & Supply Chain**
+  - Multi-outlet stock balances, append-only movement ledger, receiving, adjustments, expiry alerts, and inter-branch stock transfers
+  - Batch, lot number, serial number, and expiry date tracking (`/api/v1/inventory/batches`)
+  - Purchase orders, suppliers, categories, brands, and bulk spreadsheet imports (`/api/v1/import/{resource}`)
+- **Receipts, Thermal Printing & Finance**
+  - Dual digital receipt dispatch via **Email & SMS** (`POST /api/v1/sales/{id}/dispatch-receipt`)
+  - Raw **ESC/POS** thermal printer command builder & TCP network delivery + cash drawer kick (`POST /api/v1/sales/{id}/print-escpos`)
+  - Cash drawer shifts, cash in/out movements, variance calculation, and Z-Reports (`/api/v1/shifts`)
+  - Financial & tax reports, operating expenses, dashboard analytics, and gamified **Staff Performance Leaderboard** (`GET /api/v1/reports/leaderboard`)
+  - Immutable request & audit logging (`/api/v1/audit-logs`)
+- **Dynamic System Settings**
+  - Full key-value configuration (`GET/PUT /api/v1/settings`) dynamically enforced across checkout, tax, currency, payments, receipts, shifts, inventory thresholds, PO prefixes, and loyalty rules.
 
-## Learning Laravel
+---
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework. You can also check out [Laravel Learn](https://laravel.com/learn), where you will be guided through building a modern Laravel application.
+## Tech Stack
 
-If you don't feel like reading, [Laracasts](https://laracasts.com) can help. Laracasts contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+- **Framework:** Laravel 13 (PHP `^8.2`)
+- **Auth:** Laravel Sanctum 4
+- **Database:** SQLite (default) or MySQL / PostgreSQL
+- **Testing:** PHPUnit 11 (`php artisan test`)
 
-## Laravel Sponsors
+---
 
-We would like to extend our thanks to the following sponsors for funding Laravel development. If you are interested in becoming a sponsor, please visit the [Laravel Partners program](https://partners.laravel.com).
+## Getting Started
 
-### Premium Partners
+```bash
+# 1. Clone the repository
+git clone https://github.com/VibolSen/pos-backend.git
+cd pos-backend
 
-- **[Vehikl](https://vehikl.com)**
-- **[Tighten Co.](https://tighten.co)**
-- **[Kirschbaum Development Group](https://kirschbaumdevelopment.com)**
-- **[64 Robots](https://64robots.com)**
-- **[Curotec](https://www.curotec.com/services/technologies/laravel)**
-- **[DevSquad](https://devsquad.com/hire-laravel-developers)**
-- **[Redberry](https://redberry.international/laravel-development)**
-- **[Active Logic](https://activelogic.com)**
+# 2. Install dependencies & configure environment
+composer install
+cp .env.example .env
+php artisan key:generate
 
-## Contributing
+# 3. Create SQLite DB (or configure MySQL in .env), migrate & seed demo data
+touch database/database.sqlite
+php artisan migrate --seed
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+# 4. Start the API server (http://127.0.0.1:8000)
+php artisan serve
+```
 
-## Code of Conduct
+### Demo Accounts (Seeded)
+| Role | Email | Password |
+|---|---|---|
+| Super Admin | `superadmin@pos.com` | `password` |
+| Outlet Manager | `manager@pos.com` | `password` |
+| Supervisor | `supervisor@pos.com` | `password` |
+| Cashier | `cashier@pos.com` | `password` |
+| Inventory Clerk | `inventory@pos.com` | `password` |
+| Accountant | `accountant@pos.com` | `password` |
+| Customer | `customer@pos.com` | `password` |
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+---
 
-## Security Vulnerabilities
+## Running Tests
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+```bash
+php artisan test
+```
 
-## License
+---
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+## Related Repository
+
+- **Frontend (Next.js 16 + React 19 + Tailwind CSS 4):** [https://github.com/VibolSen/pos-frontend](https://github.com/VibolSen/pos-frontend)

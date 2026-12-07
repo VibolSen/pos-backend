@@ -38,11 +38,23 @@ class UserController extends Controller
                 'u.role',
                 'u.outlet_id',
                 'u.is_active',
+                'u.email_verified_at',
                 'u.created_at',
-                'o.name as outlet_name'
+                'u.updated_at',
+                'o.name as outlet_name',
+                'o.code as outlet_code',
+                DB::raw("CASE WHEN u.pin_code IS NOT NULL AND u.pin_code != '' THEN 1 ELSE 0 END as has_pin")
             )
             ->orderBy('u.id', 'desc')
-            ->get();
+            ->get()
+            ->map(function ($u) {
+                $u->has_pin = (bool) $u->has_pin;
+                $u->capabilities = RolePermissions::capabilitiesFor($u->role);
+                $u->biometrics_count = DB::getSchemaBuilder()->hasTable('user_biometrics')
+                    ? DB::table('user_biometrics')->where('user_id', $u->id)->count()
+                    : 0;
+                return $u;
+            });
 
         return response()->json([
             'status' => 'success',
@@ -100,6 +112,89 @@ class UserController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'Role permissions updated.',
+            'data' => RolePermissions::matrix(),
+            'available_capabilities' => RolePermissions::ALL_CAPABILITIES,
+        ]);
+    }
+
+    public function storeRole(Request $request)
+    {
+        RolePermissions::ensureSeeded();
+
+        $validated = $request->validate([
+            'key' => ['required', 'string', 'max:64', 'regex:/^[a-z][a-z0-9_]*$/', 'unique:roles,key'],
+            'name' => 'required|string|max:100',
+            'capabilities' => 'required|array',
+            'capabilities.*' => ['string', Rule::in(RolePermissions::ALL_CAPABILITIES)],
+        ]);
+
+        $capabilities = array_values(array_unique($validated['capabilities']));
+
+        $roleId = DB::table('roles')->insertGetId([
+            'key' => $validated['key'],
+            'name' => $validated['name'],
+            'capabilities' => json_encode($capabilities),
+            'is_system' => false,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        AuditLogger::log(
+            $request,
+            'roles.created',
+            'roles',
+            $roleId,
+            "Created custom role {$validated['key']}"
+        );
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "Custom role '{$validated['name']}' created.",
+            'data' => RolePermissions::matrix(),
+            'available_capabilities' => RolePermissions::ALL_CAPABILITIES,
+        ], 201);
+    }
+
+    public function destroyRole(Request $request, string $roleKey)
+    {
+        RolePermissions::ensureSeeded();
+
+        $roleRow = DB::table('roles')->where('key', $roleKey)->first();
+        if (!$roleRow) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Role not found.',
+            ], 404);
+        }
+
+        if ($roleRow->is_system) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Built-in system roles cannot be deleted.',
+            ], 400);
+        }
+
+        $assignedUsers = DB::table('users')->where('role', $roleKey)->count();
+        if ($assignedUsers > 0) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Cannot delete role while {$assignedUsers} user(s) are still assigned to it.",
+            ], 400);
+        }
+
+        DB::table('roles')->where('id', $roleRow->id)->delete();
+
+        AuditLogger::log(
+            $request,
+            'roles.deleted',
+            'roles',
+            $roleRow->id,
+            "Deleted custom role {$roleKey}"
+        );
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "Custom role '{$roleRow->name}' deleted.",
             'data' => RolePermissions::matrix(),
             'available_capabilities' => RolePermissions::ALL_CAPABILITIES,
         ]);

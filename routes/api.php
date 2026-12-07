@@ -45,10 +45,13 @@ Route::prefix('v1')->group(function () {
         Route::put('/me/profile', [SettingsController::class, 'updateProfile']);
         Route::get('/auth/biometrics', [AuthController::class, 'listBiometrics']);
         Route::post('/auth/biometrics/register', [AuthController::class, 'registerBiometric']);
+        Route::delete('/auth/biometrics/{id}', [AuthController::class, 'deleteBiometric']);
         Route::get('/settings', [SettingsController::class, 'index']);
         Route::get('/reports/leaderboard', [ReportController::class, 'leaderboard']);
         Route::get('/customer/orders', [CustomerOrderController::class, 'myOrders']);
         Route::post('/customer/orders', [CustomerOrderController::class, 'store']);
+        Route::put('/customer/orders/{id}', [CustomerOrderController::class, 'update']);
+        Route::delete('/customer/orders/{id}', [CustomerOrderController::class, 'destroy']);
         Route::post('/auth/logout', [AuthController::class, 'logout']);
 
         // Admin Dashboard Analytics & Financial Reports
@@ -114,16 +117,22 @@ Route::prefix('v1')->group(function () {
             Route::get('/inventory/batches', [BatchController::class, 'index']);
             Route::post('/inventory/batches', [BatchController::class, 'store']);
             Route::put('/inventory/batches/{id}', [BatchController::class, 'update']);
+            Route::delete('/inventory/batches/{id}', [BatchController::class, 'destroy']);
             Route::post('/inventory/receive', [InventoryController::class, 'receive']);
             Route::post('/inventory/adjust', [InventoryController::class, 'adjust']);
             Route::get('/inventory/transfers', [StockTransferController::class, 'index']);
+            Route::get('/inventory/transfers/{id}', [StockTransferController::class, 'show']);
             Route::post('/inventory/transfers', [StockTransferController::class, 'store']);
+            Route::put('/inventory/transfers/{id}', [StockTransferController::class, 'update']);
+            Route::delete('/inventory/transfers/{id}', [StockTransferController::class, 'destroy']);
             Route::post('/inventory/transfers/{id}/receive', [StockTransferController::class, 'receive']);
 
             // Purchase Orders
             Route::get('/purchase-orders', [PurchaseOrderController::class, 'index']);
             Route::get('/purchase-orders/{id}', [PurchaseOrderController::class, 'show']);
             Route::post('/purchase-orders', [PurchaseOrderController::class, 'store']);
+            Route::put('/purchase-orders/{id}', [PurchaseOrderController::class, 'update']);
+            Route::delete('/purchase-orders/{id}', [PurchaseOrderController::class, 'destroy']);
             Route::post('/purchase-orders/{id}/status', [PurchaseOrderController::class, 'updateStatus']);
             Route::post('/purchase-orders/{id}/receive', [PurchaseOrderController::class, 'receive']);
             
@@ -150,7 +159,9 @@ Route::prefix('v1')->group(function () {
             Route::get('/audit-logs', [AuditLogController::class, 'index']);
             Route::get('/users', [UserController::class, 'index']);
             Route::get('/roles/permissions', [UserController::class, 'permissions']);
+            Route::post('/roles', [UserController::class, 'storeRole']);
             Route::put('/roles/permissions/{role}', [UserController::class, 'updatePermissions']);
+            Route::delete('/roles/{role}', [UserController::class, 'destroyRole']);
             Route::post('/users', [UserController::class, 'store']);
             Route::put('/users/{id}', [UserController::class, 'update']);
             Route::post('/users/{id}/reset-password', [UserController::class, 'resetPassword']);
@@ -170,6 +181,8 @@ Route::prefix('v1')->group(function () {
         Route::get('/gift-cards', [GiftCardController::class, 'index']);
         Route::get('/gift-cards/code/{code}', [GiftCardController::class, 'lookup']);
         Route::post('/gift-cards', [GiftCardController::class, 'store']);
+        Route::put('/gift-cards/{id}', [GiftCardController::class, 'update']);
+        Route::delete('/gift-cards/{id}', [GiftCardController::class, 'destroy']);
         Route::post('/gift-cards/{id}/topup', [GiftCardController::class, 'topup']);
         Route::post('/gift-cards/{id}/redeem', [GiftCardController::class, 'redeem']);
 

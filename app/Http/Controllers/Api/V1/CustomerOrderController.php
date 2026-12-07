@@ -87,4 +87,71 @@ class CustomerOrderController extends Controller
             'data' => $order,
         ], 201);
     }
+
+    public function update(Request $request, $id)
+    {
+        $order = DB::table('customer_orders')
+            ->where('id', $id)
+            ->where('user_id', $request->user()->id)
+            ->first();
+
+        if (!$order) {
+            return response()->json(['status' => 'error', 'message' => 'Order not found.'], 404);
+        }
+
+        if ($order->status !== 'pending') {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Only pending orders can be updated or cancelled.',
+            ], 422);
+        }
+
+        $validated = $request->validate([
+            'notes' => 'nullable|string|max:500',
+            'status' => 'nullable|in:pending,cancelled',
+        ]);
+
+        DB::table('customer_orders')->where('id', $id)->update([
+            'notes' => array_key_exists('notes', $validated) ? $validated['notes'] : $order->notes,
+            'status' => $validated['status'] ?? $order->status,
+            'updated_at' => now(),
+        ]);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => ($validated['status'] ?? null) === 'cancelled'
+                ? "Order {$order->order_number} cancelled."
+                : "Order {$order->order_number} updated.",
+            'data' => DB::table('customer_orders')->where('id', $id)->first(),
+        ]);
+    }
+
+    public function destroy(Request $request, $id)
+    {
+        $order = DB::table('customer_orders')
+            ->where('id', $id)
+            ->where('user_id', $request->user()->id)
+            ->first();
+
+        if (!$order) {
+            return response()->json(['status' => 'error', 'message' => 'Order not found.'], 404);
+        }
+
+        if (!in_array($order->status, ['pending', 'cancelled'], true)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Completed or processing orders cannot be deleted.',
+            ], 422);
+        }
+
+        DB::transaction(function () use ($id) {
+            DB::table('customer_order_items')->where('customer_order_id', $id)->delete();
+            DB::table('customer_orders')->where('id', $id)->delete();
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'message' => "Order {$order->order_number} deleted.",
+        ]);
+    }
 }

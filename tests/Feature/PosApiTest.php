@@ -752,4 +752,43 @@ class PosApiTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('data.leaders.0.name', $admin->name);
     }
+
+    public function test_custom_role_create_enforce_and_delete(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+
+        // Create custom role with only reports.view
+        $this->actingAs($admin)->postJson('/api/v1/roles', [
+            'key' => 'store_auditor',
+            'name' => 'Store Auditor',
+            'capabilities' => ['reports.view'],
+        ])->assertStatus(201)
+          ->assertJsonPath('data.store_auditor.name', 'Store Auditor');
+
+        // Assign a new user to the custom role
+        $userRes = $this->actingAs($admin)->postJson('/api/v1/users', [
+            'name' => 'Auditor Alice',
+            'email' => 'auditor@pos.com',
+            'password' => 'password123',
+            'role' => 'store_auditor',
+        ])->assertStatus(201);
+        $auditor = User::findOrFail($userRes->json('data.id'));
+
+        // Custom role can access financial reports, but cannot update settings
+        $this->actingAs($auditor)->getJson('/api/v1/reports/financial')->assertStatus(200);
+        $this->actingAs($auditor)->putJson('/api/v1/settings', ['store_name' => 'Hacked'])->assertStatus(403);
+
+        // Cannot delete custom role while user is assigned
+        $this->actingAs($admin)->deleteJson('/api/v1/roles/store_auditor')->assertStatus(400);
+
+        // Cannot delete built-in system role
+        $this->actingAs($admin)->deleteJson('/api/v1/roles/cashier')->assertStatus(400);
+
+        // Reassign user and delete custom role
+        $this->actingAs($admin)->putJson("/api/v1/users/{$auditor->id}", [
+            'role' => 'cashier',
+        ])->assertStatus(200);
+
+        $this->actingAs($admin)->deleteJson('/api/v1/roles/store_auditor')->assertStatus(200);
+    }
 }

@@ -111,7 +111,13 @@ class BatchController extends Controller
         }
 
         $validated = $request->validate([
+            'outlet_id' => 'nullable|integer|exists:outlets,id',
+            'batch_number' => 'nullable|string|max:100',
+            'lot_number' => 'nullable|string|max:100',
+            'serial_number' => 'nullable|string|max:120',
             'quantity' => 'nullable|integer|min:0',
+            'unit_cost' => 'nullable|numeric|min:0',
+            'manufactured_date' => 'nullable|date',
             'status' => 'nullable|in:active,depleted,expired,recalled',
             'expiry_date' => 'nullable|date',
             'notes' => 'nullable|string',
@@ -122,10 +128,28 @@ class BatchController extends Controller
 
         DB::table('product_batches')->where('id', $id)->update($update);
 
+        AuditLogger::log($request, 'inventory.batch_updated', 'product_batch', (int) $id, "Updated batch {$batch->batch_number}");
+
         return response()->json([
             'status' => 'success',
             'message' => 'Batch updated.',
             'data' => DB::table('product_batches')->where('id', $id)->first(),
+        ]);
+    }
+
+    public function destroy(Request $request, $id)
+    {
+        $batch = DB::table('product_batches')->where('id', $id)->first();
+        if (!$batch) {
+            return response()->json(['status' => 'error', 'message' => 'Batch not found.'], 404);
+        }
+
+        DB::table('product_batches')->where('id', $id)->delete();
+        AuditLogger::log($request, 'inventory.batch_deleted', 'product_batch', (int) $id, "Deleted batch {$batch->batch_number}");
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Batch deleted.',
         ]);
     }
 }

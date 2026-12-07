@@ -201,4 +201,62 @@ class GiftCardController extends Controller
             'data' => $updated,
         ]);
     }
+
+    public function update(Request $request, $id)
+    {
+        $card = DB::table('gift_cards')->where('id', $id)->first();
+        if (!$card) {
+            return response()->json(['status' => 'error', 'message' => 'Gift card not found.'], 404);
+        }
+
+        $validated = $request->validate([
+            'customer_id' => 'nullable|integer|exists:customers,id',
+            'status' => 'nullable|in:active,inactive,disabled,expired,depleted',
+            'expires_at' => 'nullable|date',
+            'currency' => 'nullable|in:USD,KHR',
+        ]);
+
+        $update = ['updated_at' => now()];
+        if (array_key_exists('customer_id', $validated)) {
+            $update['customer_id'] = $validated['customer_id'];
+        }
+        if (isset($validated['status'])) {
+            $update['status'] = $validated['status'];
+        }
+        if (array_key_exists('expires_at', $validated)) {
+            $update['expires_at'] = $validated['expires_at'];
+        }
+        if (isset($validated['currency'])) {
+            $update['currency'] = $validated['currency'];
+        }
+
+        DB::table('gift_cards')->where('id', $id)->update($update);
+        AuditLogger::log($request, 'gift_card.updated', 'gift_card', (int) $id, "Updated gift card {$card->code}");
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Gift card updated.',
+            'data' => DB::table('gift_cards')->where('id', $id)->first(),
+        ]);
+    }
+
+    public function destroy(Request $request, $id)
+    {
+        $card = DB::table('gift_cards')->where('id', $id)->first();
+        if (!$card) {
+            return response()->json(['status' => 'error', 'message' => 'Gift card not found.'], 404);
+        }
+
+        DB::transaction(function () use ($id) {
+            DB::table('gift_card_transactions')->where('gift_card_id', $id)->delete();
+            DB::table('gift_cards')->where('id', $id)->delete();
+        });
+
+        AuditLogger::log($request, 'gift_card.deleted', 'gift_card', (int) $id, "Deleted gift card {$card->code}");
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Gift card deleted.',
+        ]);
+    }
 }

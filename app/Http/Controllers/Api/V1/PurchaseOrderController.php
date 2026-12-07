@@ -144,6 +144,104 @@ class PurchaseOrderController extends Controller
         ], 201);
     }
 
+    public function update(Request $request, $id)
+    {
+        $order = DB::table('purchase_orders')->where('id', $id)->first();
+        if (!$order) {
+            return response()->json(['status' => 'error', 'message' => 'Purchase order not found.'], 404);
+        }
+
+        if (in_array($order->status, ['received', 'partially_received'], true)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Purchase orders with received stock cannot be edited.',
+            ], 422);
+        }
+
+        $validated = $request->validate([
+            'outlet_id' => 'nullable|integer|exists:outlets,id',
+            'supplier_id' => 'required|integer|exists:suppliers,id',
+            'status' => 'nullable|in:draft,ordered,cancelled',
+            'expected_date' => 'nullable|date',
+            'notes' => 'nullable|string',
+            'items' => 'required|array|min:1',
+            'items.*.product_id' => 'required|integer|exists:products,id',
+            'items.*.quantity' => 'required|integer|min:1',
+            'items.*.unit_cost' => 'required|numeric|min:0',
+        ]);
+
+        $nextStatus = $validated['status'] ?? $order->status;
+
+        DB::transaction(function () use ($order, $validated, $nextStatus) {
+            $total = 0;
+            foreach ($validated['items'] as $item) {
+                $total += ((int) $item['quantity']) * ((float) $item['unit_cost']);
+            }
+
+            DB::table('purchase_orders')->where('id', $order->id)->update([
+                'outlet_id' => $validated['outlet_id'] ?? $order->outlet_id,
+                'supplier_id' => $validated['supplier_id'],
+                'status' => $nextStatus,
+                'total_amount' => $total,
+                'expected_date' => $validated['expected_date'] ?? null,
+                'notes' => $validated['notes'] ?? null,
+                'ordered_at' => $nextStatus === 'ordered' ? ($order->ordered_at ?? now()) : $order->ordered_at,
+                'updated_at' => now(),
+            ]);
+
+            DB::table('purchase_order_items')->where('purchase_order_id', $order->id)->delete();
+
+            foreach ($validated['items'] as $item) {
+                $qty = (int) $item['quantity'];
+                $cost = (float) $item['unit_cost'];
+                DB::table('purchase_order_items')->insert([
+                    'purchase_order_id' => $order->id,
+                    'product_id' => $item['product_id'],
+                    'quantity_ordered' => $qty,
+                    'quantity_received' => 0,
+                    'unit_cost' => $cost,
+                    'subtotal' => $qty * $cost,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+        });
+
+        AuditLogger::log($request, 'purchase_order.updated', 'purchase_order', $order->id, "Updated PO {$order->po_number}");
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Purchase order updated.',
+        ]);
+    }
+
+    public function destroy(Request $request, $id)
+    {
+        $order = DB::table('purchase_orders')->where('id', $id)->first();
+        if (!$order) {
+            return response()->json(['status' => 'error', 'message' => 'Purchase order not found.'], 404);
+        }
+
+        if (in_array($order->status, ['received', 'partially_received'], true)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Purchase orders with received stock cannot be deleted.',
+            ], 422);
+        }
+
+        DB::transaction(function () use ($order) {
+            DB::table('purchase_order_items')->where('purchase_order_id', $order->id)->delete();
+            DB::table('purchase_orders')->where('id', $order->id)->delete();
+        });
+
+        AuditLogger::log($request, 'purchase_order.deleted', 'purchase_order', $order->id, "Deleted PO {$order->po_number}");
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Purchase order deleted.',
+        ]);
+    }
+
     public function updateStatus(Request $request, $id)
     {
         $validated = $request->validate([

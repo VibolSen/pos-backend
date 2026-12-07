@@ -161,6 +161,26 @@ class AuthController extends Controller
         ]);
     }
 
+    public function deleteBiometric(Request $request, $id)
+    {
+        $deleted = DB::table('user_biometrics')
+            ->where('id', $id)
+            ->where('user_id', $request->user()->id)
+            ->delete();
+
+        if (!$deleted) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Biometric device not found.',
+            ], 404);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Biometric device revoked.',
+        ]);
+    }
+
     /**
      * Fast terminal login using a registered biometric / WebAuthn credential ID.
      */

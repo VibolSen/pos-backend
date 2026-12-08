@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\AuditLogger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -15,7 +16,8 @@ class EmployeeController extends Controller
 
         $query = DB::table('employees as e')
             ->leftJoin('departments as d', 'e.department_id', '=', 'd.id')
-            ->leftJoin('outlets as o', 'e.outlet_id', '=', 'o.id');
+            ->leftJoin('outlets as o', 'e.outlet_id', '=', 'o.id')
+            ->leftJoin('users as u', 'e.user_id', '=', 'u.id');
 
         if (!empty($departmentId)) {
             $query->where('e.department_id', $departmentId);
@@ -27,7 +29,8 @@ class EmployeeController extends Controller
                   ->orWhere('e.last_name', 'like', "%{$search}%")
                   ->orWhere('e.employee_code', 'like', "%{$search}%")
                   ->orWhere('e.email', 'like', "%{$search}%")
-                  ->orWhere('e.phone', 'like', "%{$search}%");
+                  ->orWhere('e.phone', 'like', "%{$search}%")
+                  ->orWhere('u.email', 'like', "%{$search}%");
             });
         }
 
@@ -47,14 +50,52 @@ class EmployeeController extends Controller
                 'd.name as department_name',
                 'e.outlet_id',
                 'o.name as outlet_name',
+                'e.user_id',
+                'u.name as user_name',
+                'u.email as user_email',
+                'u.role as user_role',
+                'u.is_active as user_is_active',
                 'e.created_at'
             )
             ->orderBy('e.id', 'desc')
-            ->get()
-            ->map(function ($emp) {
-                $emp->full_name = trim($emp->first_name . ' ' . $emp->last_name);
-                return $emp;
-            });
+            ->get();
+
+        // Attach live shift & sales performance for linked POS user accounts
+        $linkedUserIds = $employees->pluck('user_id')->filter()->unique()->values()->all();
+        $shiftCounts = [];
+        $salesStats = [];
+
+        if (!empty($linkedUserIds)) {
+            $shiftCounts = DB::table('shifts')
+                ->whereIn('user_id', $linkedUserIds)
+                ->select('user_id', DB::raw('COUNT(*) as shifts_count'))
+                ->groupBy('user_id')
+                ->pluck('shifts_count', 'user_id')
+                ->all();
+
+            $salesRows = DB::table('sales')
+                ->whereIn('user_id', $linkedUserIds)
+                ->where('status', 'completed')
+                ->select('user_id', DB::raw('COUNT(*) as sales_count'), DB::raw('COALESCE(SUM(grand_total), 0) as total_sales'))
+                ->groupBy('user_id')
+                ->get();
+
+            foreach ($salesRows as $row) {
+                $salesStats[$row->user_id] = [
+                    'sales_count' => (int) $row->sales_count,
+                    'total_sales' => round((float) $row->total_sales, 2),
+                ];
+            }
+        }
+
+        $employees = $employees->map(function ($emp) use ($shiftCounts, $salesStats) {
+            $emp->full_name = trim($emp->first_name . ' ' . $emp->last_name);
+            $uid = $emp->user_id;
+            $emp->shifts_count = $uid ? (int) ($shiftCounts[$uid] ?? 0) : 0;
+            $emp->sales_count = $uid ? (int) ($salesStats[$uid]['sales_count'] ?? 0) : 0;
+            $emp->total_sales = $uid ? (float) ($salesStats[$uid]['total_sales'] ?? 0) : 0;
+            return $emp;
+        });
 
         return response()->json([
             'status' => 'success',
@@ -71,6 +112,7 @@ class EmployeeController extends Controller
             'phone' => 'nullable|string|max:50',
             'department_id' => 'nullable|integer|exists:departments,id',
             'outlet_id' => 'nullable|integer|exists:outlets,id',
+            'user_id' => 'nullable|integer|exists:users,id',
             'designation' => 'required|string|max:255',
             'employment_type' => 'required|string|in:Full-time,Part-time,Contract',
             'hire_date' => 'nullable|date',
@@ -87,6 +129,7 @@ class EmployeeController extends Controller
             'phone' => $validated['phone'] ?? null,
             'department_id' => $validated['department_id'] ?? null,
             'outlet_id' => $validated['outlet_id'] ?? 1,
+            'user_id' => $validated['user_id'] ?? null,
             'designation' => $validated['designation'],
             'employment_type' => $validated['employment_type'],
             'hire_date' => $validated['hire_date'] ?? now()->toDateString(),
@@ -112,6 +155,7 @@ class EmployeeController extends Controller
             'phone' => 'nullable|string|max:50',
             'department_id' => 'nullable|integer|exists:departments,id',
             'outlet_id' => 'nullable|integer|exists:outlets,id',
+            'user_id' => 'nullable|integer|exists:users,id',
             'designation' => 'required|string|max:255',
             'employment_type' => 'required|string|in:Full-time,Part-time,Contract',
             'hire_date' => 'nullable|date',
@@ -125,6 +169,7 @@ class EmployeeController extends Controller
             'phone' => $validated['phone'] ?? null,
             'department_id' => $validated['department_id'] ?? null,
             'outlet_id' => $validated['outlet_id'] ?? null,
+            'user_id' => array_key_exists('user_id', $validated) ? $validated['user_id'] : null,
             'designation' => $validated['designation'],
             'employment_type' => $validated['employment_type'],
             'hire_date' => $validated['hire_date'] ?? null,
@@ -138,16 +183,123 @@ class EmployeeController extends Controller
         ]);
     }
 
-    public function destroy($id)
+    public function destroy(Request $request, $id)
     {
-        DB::table('employees')->where('id', $id)->update([
-            'is_active' => false,
-            'updated_at' => now(),
-        ]);
+        $employee = DB::table('employees')->where('id', $id)->first();
+        if (!$employee) {
+            return response()->json(['status' => 'error', 'message' => 'Employee not found.'], 404);
+        }
+
+        DB::transaction(function () use ($employee) {
+            DB::table('employees')->where('id', $employee->id)->update([
+                'is_active' => false,
+                'updated_at' => now(),
+            ]);
+
+            // Security sync: automatically deactivate linked POS login account
+            if (!empty($employee->user_id)) {
+                DB::table('users')->where('id', $employee->user_id)->update([
+                    'is_active' => false,
+                    'updated_at' => now(),
+                ]);
+            }
+        });
+
+        $syncMsg = !empty($employee->user_id) ? ' and linked POS login account disabled.' : '.';
+        AuditLogger::log($request, 'employee.deactivated', 'employee', (int) $employee->id, "Deactivated {$employee->employee_code}{$syncMsg}");
 
         return response()->json([
             'status' => 'success',
-            'message' => 'Employee record deactivated.',
+            'message' => "Employee record deactivated{$syncMsg}",
+        ]);
+    }
+
+    public function postPayroll(Request $request)
+    {
+        $validated = $request->validate([
+            'payroll_month' => 'required|regex:/^\d{4}-\d{2}$/',
+            'expense_date' => 'nullable|date',
+            'employee_id' => 'nullable|integer|exists:employees,id',
+            'outlet_id' => 'nullable|integer|exists:outlets,id',
+        ]);
+
+        $month = $validated['payroll_month'];
+        $expenseDate = $validated['expense_date'] ?? now()->toDateString();
+
+        $query = DB::table('employees')
+            ->where('is_active', true)
+            ->where('salary', '>', 0);
+
+        if (!empty($validated['employee_id'])) {
+            $query->where('id', (int) $validated['employee_id']);
+        } elseif (!empty($validated['outlet_id'])) {
+            $query->where('outlet_id', (int) $validated['outlet_id']);
+        }
+
+        $employees = $query->get();
+        if ($employees->isEmpty()) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'No active employees with salary > 0 found for payroll.',
+            ], 422);
+        }
+
+        $posted = 0;
+        $skipped = 0;
+        $totalAmount = 0.0;
+        $actorId = $request->user()?->id;
+
+        DB::transaction(function () use ($employees, $month, $expenseDate, $actorId, &$posted, &$skipped, &$totalAmount) {
+            foreach ($employees as $emp) {
+                $fullName = trim($emp->first_name . ' ' . $emp->last_name);
+                $title = "Payroll ({$month}) — {$fullName} ({$emp->employee_code})";
+
+                $exists = DB::table('expenses')
+                    ->where('category', 'Payroll')
+                    ->where('title', $title)
+                    ->exists();
+
+                if ($exists) {
+                    $skipped++;
+                    continue;
+                }
+
+                $salary = round((float) $emp->salary, 2);
+                DB::table('expenses')->insert([
+                    'outlet_id' => $emp->outlet_id ?? 1,
+                    'user_id' => $actorId,
+                    'category' => 'Payroll',
+                    'title' => $title,
+                    'amount' => $salary,
+                    'expense_date' => $expenseDate,
+                    'notes' => "Monthly salary posted from HRM for {$month} ({$emp->designation})",
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+                $posted++;
+                $totalAmount += $salary;
+            }
+        });
+
+        AuditLogger::log(
+            $request,
+            'employee.payroll_posted',
+            'expense',
+            null,
+            "Posted payroll for {$month}: {$posted} employee(s), total $" . number_format($totalAmount, 2)
+        );
+
+        return response()->json([
+            'status' => 'success',
+            'message' => $posted > 0
+                ? "Posted payroll for {$posted} employee(s) ($" . number_format($totalAmount, 2) . ") to Expenses." . ($skipped > 0 ? " ({$skipped} already posted)" : '')
+                : "Payroll for {$month} was already posted for all selected employees.",
+            'data' => [
+                'posted' => $posted,
+                'skipped' => $skipped,
+                'total_amount' => round($totalAmount, 2),
+            ],
         ]);
     }
 }

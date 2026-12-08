@@ -94,6 +94,7 @@ Route::prefix('v1')->group(function () {
 
             Route::get('/employees', [EmployeeController::class, 'index']);
             Route::post('/employees', [EmployeeController::class, 'store']);
+            Route::post('/employees/post-payroll', [EmployeeController::class, 'postPayroll']);
             Route::put('/employees/{id}', [EmployeeController::class, 'update']);
             Route::delete('/employees/{id}', [EmployeeController::class, 'destroy']);
 

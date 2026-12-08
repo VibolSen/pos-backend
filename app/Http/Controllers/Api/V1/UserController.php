@@ -18,7 +18,9 @@ class UserController extends Controller
         $search = $request->query('q');
 
         $query = DB::table('users as u')
-            ->leftJoin('outlets as o', 'u.outlet_id', '=', 'o.id');
+            ->leftJoin('outlets as o', 'u.outlet_id', '=', 'o.id')
+            ->leftJoin('employees as e', 'e.user_id', '=', 'u.id')
+            ->leftJoin('departments as d', 'e.department_id', '=', 'd.id');
 
         if (!empty($role)) {
             $query->where('u.role', $role);
@@ -27,7 +29,8 @@ class UserController extends Controller
         if (!empty($search)) {
             $query->where(function ($q) use ($search) {
                 $q->where('u.name', 'like', "%{$search}%")
-                  ->orWhere('u.email', 'like', "%{$search}%");
+                  ->orWhere('u.email', 'like', "%{$search}%")
+                  ->orWhere('e.employee_code', 'like', "%{$search}%");
             });
         }
 
@@ -43,6 +46,10 @@ class UserController extends Controller
                 'u.updated_at',
                 'o.name as outlet_name',
                 'o.code as outlet_code',
+                'e.id as employee_id',
+                'e.employee_code',
+                'e.designation as employee_designation',
+                'd.name as department_name',
                 DB::raw("CASE WHEN u.pin_code IS NOT NULL AND u.pin_code != '' THEN 1 ELSE 0 END as has_pin")
             )
             ->orderBy('u.id', 'desc')

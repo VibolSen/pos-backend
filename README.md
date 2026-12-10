@@ -12,16 +12,28 @@ RESTful backend API for a full-stack **Point of Sale (POS) & Retail Back-Office 
   - Token-based authentication via Laravel Sanctum (`POST /api/v1/auth/login`, `/me`, `/auth/logout`)
   - Fast cashier PIN login & switch (`POST /api/v1/auth/pin-login`) and supervisor PIN override (`POST /api/v1/auth/verify-pin`)
   - Biometric / Passkey terminal enrollment & unlock (`GET/POST /api/v1/auth/biometrics`, `POST /api/v1/auth/biometric-login`)
-- **Dynamic RBAC (8 Roles, 19 Capabilities)**
+  - **Remote QR Supervisor Override** (`POST /api/v1/auth/override-requests`, `GET /api/v1/auth/override-requests/{token}`, `POST .../approve`)
+- **Dynamic RBAC (8 Built-in Roles + Custom Roles, 19 Capabilities)**
   - Roles: `super_admin`, `admin`, `outlet_manager`, `supervisor`, `cashier`, `inventory_clerk`, `accountant`, `customer`
   - Editable permission matrix persisted in the `roles` table (`GET/PUT /api/v1/roles/permissions/{role}`)
-- **POS Checkout, Payments & Promotions**
-  - Idempotent checkout (`POST /api/v1/sales`) with server-side totals, tax mode (`exclusive` / `inclusive`), loyalty points earn/redeem, and stock locking
+- **POS Checkout, Multi-Unit Packaging (UOM), Payments & Promotions**
+  - Idempotent checkout (`POST /api/v1/sales`) with server-side totals, tax mode (`exclusive` / `inclusive`), loyalty points earn/redeem, service charge, discount reason logging, and stock locking
+  - **Dynamic Multi-Unit Packaging (UOM)** (`/api/v1/inventory/units`): sell and receive in custom packaging units (e.g., `Can ×1`, `Pack ×6`, `Case ×24`) with per-unit pricing, barcodes, and automatic base-unit stock conversion
+  - **Practice / Training Mode** (`training_mode: true`): simulated `TRAIN-` receipts without mutating stock or revenue
+  - **Cambodia GDT Tax Compliance**: gapless sequential `tax_invoice_number` (`INV-YYYY-OO-000001`) via `invoice_sequences` with `lockForUpdate()`
+  - **POS Tile Layout Persistence** (`GET/PUT /api/v1/pos/tile-layout`)
   - Split payments across **Cash**, **KHQR**, **ABA PayWay**, **EMV Card**, and **Gift Cards**
   - P2PE EMV terminal authorization (`POST /api/v1/payments/emv/authorize`)
   - Gift card issuance, lookup, top-up, and redemption (`/api/v1/gift-cards`)
   - Promotion engine supporting coupon codes, percentage/fixed discounts, BOGO, and category/product/event auto-apply (`/api/v1/promotions/evaluate`)
   - Held carts, refunds, and voids with automatic inventory restoration
+- **Restaurant / F&B & Kitchen Display System (KDS)**
+  - Floor plan tables CRUD, live status (`open`, `occupied`, `waiting_bill`, `cleaning`), and table-to-table transfers (`/api/v1/restaurant/tables`)
+  - Menu modifiers (`/api/v1/restaurant/modifiers`) and KDS order firing & status workflow (`pending → preparing → ready → served`) (`/api/v1/kds/orders`)
+- **B2B Franchise, Tenant Modules & External Integrations**
+  - Tenant plan tiers (`starter`, `pro`, `enterprise`), feature module toggling (`GET/PUT /api/v1/tenant/modules`), and per-outlet franchise royalty consolidation (`GET /api/v1/franchise/royalties`)
+  - **ERP & Accounting GL Export** (`POST /api/v1/integrations/erp/export-gl` for QuickBooks, Xero, SAP)
+  - **Omnichannel E-Commerce Sync** (`POST /api/v1/integrations/ecommerce/sync` for Shopify & WooCommerce) + sync history (`GET /api/v1/integrations/logs`)
 - **Offline-First Synchronization**
   - Delta catalog/inventory/settings sync (`GET /api/v1/inventory/sync`)
   - Batch offline transaction queue reconciliation with duplicate & conflict reporting (`POST /api/v1/sales/sync`)
@@ -32,8 +44,8 @@ RESTful backend API for a full-stack **Point of Sale (POS) & Retail Back-Office 
 - **Receipts, Thermal Printing & Finance**
   - Dual digital receipt dispatch via **Email & SMS** (`POST /api/v1/sales/{id}/dispatch-receipt`)
   - Raw **ESC/POS** thermal printer command builder & TCP network delivery + cash drawer kick (`POST /api/v1/sales/{id}/print-escpos`)
-  - Cash drawer shifts, cash in/out movements, variance calculation, and Z-Reports (`/api/v1/shifts`)
-  - Financial & tax reports, operating expenses, dashboard analytics, and gamified **Staff Performance Leaderboard** (`GET /api/v1/reports/leaderboard`)
+  - Cash drawer shifts, cash in/out movements, variance calculation with configurable **Cash Variance Alert Threshold**, and Z-Reports (`/api/v1/shifts`)
+  - Financial & tax reports, **Staff Reason-Code Analytics** (`GET /api/v1/reports/reason-codes`), operating expenses, **HRM ↔ POS User Linking & Payroll Posting**, customer **Marketing Consent** tracking, dashboard analytics, and gamified **Staff Performance Leaderboard** (`GET /api/v1/reports/leaderboard`)
   - Immutable request & audit logging (`/api/v1/audit-logs`)
 - **Dynamic System Settings**
   - Full key-value configuration (`GET/PUT /api/v1/settings`) dynamically enforced across checkout, tax, currency, payments, receipts, shifts, inventory thresholds, PO prefixes, and loyalty rules.

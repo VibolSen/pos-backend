@@ -48,6 +48,21 @@ class ProductController extends Controller
             ->orderBy('p.id', 'desc')
             ->get();
 
+        if ($products->isNotEmpty() && DB::getSchemaBuilder()->hasTable('product_units')) {
+            $productIds = $products->pluck('id')->all();
+            $unitsByProduct = DB::table('product_units')
+                ->whereIn('product_id', $productIds)
+                ->where('is_active', true)
+                ->orderBy('conversion_factor')
+                ->get()
+                ->groupBy('product_id');
+
+            $products = $products->map(function ($p) use ($unitsByProduct) {
+                $p->units = $unitsByProduct->get($p->id, collect())->values()->all();
+                return $p;
+            });
+        }
+
         return response()->json([
             'status' => 'success',
             'data' => $products,
@@ -65,6 +80,38 @@ class ProductController extends Controller
         if (!$product) {
             return response()->json(['status' => 'error', 'message' => 'Product not found'], 404);
         }
+
+        $product->balances = DB::table('inventory_balances as ib')
+            ->leftJoin('outlets as o', 'ib.outlet_id', '=', 'o.id')
+            ->where('ib.product_id', $id)
+            ->select('ib.*', 'o.name as outlet_name')
+            ->get();
+
+        $product->batches = DB::getSchemaBuilder()->hasTable('product_batches')
+            ? DB::table('product_batches as pb')
+                ->leftJoin('outlets as o', 'pb.outlet_id', '=', 'o.id')
+                ->where('pb.product_id', $id)
+                ->select('pb.*', 'o.name as outlet_name')
+                ->orderByDesc('pb.id')
+                ->limit(20)
+                ->get()
+            : [];
+
+        $product->units = DB::getSchemaBuilder()->hasTable('product_units')
+            ? DB::table('product_units')
+                ->where('product_id', $id)
+                ->orderBy('conversion_factor')
+                ->get()
+            : [];
+
+        $product->movements = DB::table('inventory_movements as im')
+            ->leftJoin('users as u', 'im.created_by', '=', 'u.id')
+            ->leftJoin('outlets as o', 'im.outlet_id', '=', 'o.id')
+            ->where('im.product_id', $id)
+            ->select('im.*', 'u.name as user_name', 'o.name as outlet_name')
+            ->orderByDesc('im.id')
+            ->limit(15)
+            ->get();
 
         return response()->json([
             'status' => 'success',
@@ -97,6 +144,27 @@ class ProductController extends Controller
                     'pv.barcode',
                     'pv.id as variant_id',
                     'pv.name as variant_name'
+                )
+                ->first();
+        }
+
+        if (!$product && DB::getSchemaBuilder()->hasTable('product_units')) {
+            $product = DB::table('product_units as pu')
+                ->join('products as p', 'pu.product_id', '=', 'p.id')
+                ->leftJoin('categories as c', 'p.category_id', '=', 'c.id')
+                ->where('pu.barcode', $code)
+                ->where('pu.is_active', true)
+                ->where('p.is_active', true)
+                ->select(
+                    'p.id',
+                    'p.name',
+                    'p.sku',
+                    'pu.selling_price as price',
+                    'c.name as category',
+                    'pu.barcode',
+                    'pu.id as unit_id',
+                    'pu.unit_name',
+                    'pu.conversion_factor'
                 )
                 ->first();
         }

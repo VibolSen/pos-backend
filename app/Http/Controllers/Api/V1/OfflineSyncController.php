@@ -52,6 +52,20 @@ class OfflineSyncController extends Controller
         }
 
         $products = $productsQuery->orderBy('p.name')->get();
+        if ($products->isNotEmpty() && DB::getSchemaBuilder()->hasTable('product_units')) {
+            $productIds = $products->pluck('id')->all();
+            $unitsByProduct = DB::table('product_units')
+                ->whereIn('product_id', $productIds)
+                ->where('is_active', true)
+                ->orderBy('conversion_factor')
+                ->get()
+                ->groupBy('product_id');
+
+            $products = $products->map(function ($p) use ($unitsByProduct) {
+                $p->units = $unitsByProduct->get($p->id, collect())->values()->all();
+                return $p;
+            });
+        }
         $categories = DB::table('categories')->orderBy('name')->get();
         $settings = SettingsController::allSettings();
 
@@ -82,6 +96,8 @@ class OfflineSyncController extends Controller
             'sales.*.idempotency_key' => 'required|string|max:100',
             'sales.*.items' => 'required|array|min:1',
             'sales.*.items.*.product_id' => 'required|integer',
+            'sales.*.items.*.variant_id' => 'nullable|integer',
+            'sales.*.items.*.unit_id' => 'nullable|integer',
             'sales.*.items.*.quantity' => 'required|integer|min:1',
             'sales.*.tender_type' => 'required|string',
             'sales.*.payments' => 'nullable|array',

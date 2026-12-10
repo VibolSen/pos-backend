@@ -59,14 +59,37 @@ class CheckoutService
                     throw new Exception("Product ID {$item['product_id']} not found or inactive.");
                 }
 
-                $lineSubtotal = $product->selling_price * $item['quantity'];
+                $unitPrice = (float) $product->selling_price;
+                $unitId = null;
+                $unitName = null;
+                $unitMultiplier = 1;
+
+                if (!empty($item['unit_id']) && DB::getSchemaBuilder()->hasTable('product_units')) {
+                    $unit = DB::table('product_units')
+                        ->where('id', (int) $item['unit_id'])
+                        ->where('product_id', $product->id)
+                        ->where('is_active', true)
+                        ->first();
+                    if (!$unit) {
+                        throw new Exception("Invalid unit selected for {$product->name}.");
+                    }
+                    $unitPrice = (float) $unit->selling_price;
+                    $unitId = (int) $unit->id;
+                    $unitName = (string) $unit->unit_name;
+                    $unitMultiplier = max(1, (int) $unit->conversion_factor);
+                }
+
+                $lineSubtotal = round($unitPrice * $item['quantity'], 2);
                 $subtotal += $lineSubtotal;
 
                 $saleLines[] = [
                     'product_id' => $product->id,
                     'variant_id' => $item['variant_id'] ?? null,
-                    'product_name' => $product->name,
-                    'unit_price' => $product->selling_price,
+                    'product_unit_id' => $unitId,
+                    'unit_name' => $unitName,
+                    'unit_multiplier' => $unitMultiplier,
+                    'product_name' => $unitName ? "{$product->name} ({$unitName})" : $product->name,
+                    'unit_price' => $unitPrice,
                     'quantity' => $item['quantity'],
                     'discount_amount' => 0,
                     'subtotal' => $lineSubtotal,
@@ -114,18 +137,74 @@ class CheckoutService
                 throw new Exception('Discount cannot exceed subtotal.');
             }
             $taxTotal = (float) ($data['tax_total'] ?? 0);
+            $serviceCharge = round((float) ($data['service_charge'] ?? 0), 2);
             $grandTotal = $taxMode === 'inclusive'
-                ? max(0, $subtotal - $discountTotal)
-                : ($subtotal - $discountTotal) + $taxTotal;
+                ? max(0, $subtotal - $discountTotal + $serviceCharge)
+                : ($subtotal - $discountTotal) + $taxTotal + $serviceCharge;
 
-            // 3. Create Immutable Sale Header
+            // Practice / Training Mode: return simulated receipt without mutating real stock or ledger
+            if (!empty($data['training_mode'])) {
+                $trainReceipt = 'TRAIN-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -5));
+                return [
+                    'sale' => (object) [
+                        'id' => 0,
+                        'outlet_id' => $data['outlet_id'],
+                        'receipt_number' => $trainReceipt,
+                        'tax_invoice_number' => 'TRAINING-ONLY',
+                        'subtotal' => $subtotal,
+                        'tax_total' => $taxTotal,
+                        'service_charge' => $serviceCharge,
+                        'discount_total' => $discountTotal,
+                        'grand_total' => $grandTotal,
+                        'currency' => $data['currency'] ?? 'USD',
+                        'status' => 'training',
+                        'order_type' => $data['order_type'] ?? 'takeaway',
+                        'created_at' => now()->toDateTimeString(),
+                    ],
+                    'lines' => $saleLines,
+                    'payments' => [
+                        ['tender_type' => $data['tender_type'] ?? 'cash', 'amount' => $grandTotal, 'status' => 'training'],
+                    ],
+                    'is_duplicate' => false,
+                    'is_training' => true,
+                ];
+            }
+
+            // 3. Create Immutable Sale Header + Gapless Sequential GDT Tax Invoice Number
             $receiptPrefix = trim((string) ($settings['receipt_prefix'] ?? 'REC-'));
             if ($receiptPrefix === '') {
                 $receiptPrefix = 'REC-';
             }
             $receiptNumber = $receiptPrefix . date('Ymd') . '-' . strtoupper(substr(uniqid(), -5));
 
-            $saleId = DB::table('sales')->insertGetId([
+            $taxInvoiceNumber = null;
+            if (DB::getSchemaBuilder()->hasTable('invoice_sequences')) {
+                $year = (int) date('Y');
+                $seq = DB::table('invoice_sequences')
+                    ->where('outlet_id', $data['outlet_id'])
+                    ->where('year', $year)
+                    ->lockForUpdate()
+                    ->first();
+                if ($seq) {
+                    $nextNum = (int) $seq->last_number + 1;
+                    DB::table('invoice_sequences')->where('id', $seq->id)->update([
+                        'last_number' => $nextNum,
+                        'updated_at' => now(),
+                    ]);
+                } else {
+                    $nextNum = 1;
+                    DB::table('invoice_sequences')->insert([
+                        'outlet_id' => $data['outlet_id'],
+                        'year' => $year,
+                        'last_number' => $nextNum,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
+                $taxInvoiceNumber = sprintf('INV-%d-%02d-%06d', $year, (int) $data['outlet_id'], $nextNum);
+            }
+
+            $saleInsert = [
                 'outlet_id' => $data['outlet_id'],
                 'register_id' => $data['register_id'],
                 'shift_id' => $data['shift_id'] ?? null,
@@ -140,7 +219,15 @@ class CheckoutService
                 'status' => 'completed',
                 'created_at' => now(),
                 'updated_at' => now(),
-            ]);
+            ];
+            if (DB::getSchemaBuilder()->hasColumn('sales', 'tax_invoice_number')) {
+                $saleInsert['tax_invoice_number'] = $taxInvoiceNumber;
+                $saleInsert['discount_reason'] = $data['discount_reason'] ?? null;
+                $saleInsert['order_type'] = $data['order_type'] ?? 'takeaway';
+                $saleInsert['table_id'] = !empty($data['table_id']) ? (int) $data['table_id'] : null;
+                $saleInsert['service_charge'] = $serviceCharge;
+            }
+            $saleId = DB::table('sales')->insertGetId($saleInsert);
 
             // 4. Attach Sale Lines & Append Inventory Ledger
             foreach ($saleLines as &$line) {
@@ -154,11 +241,13 @@ class CheckoutService
                     ->lockForUpdate()
                     ->first();
 
+                $baseQtyToDeduct = $line['quantity'] * max(1, (int) ($line['unit_multiplier'] ?? 1));
+
                 if ($balance) {
-                    if (!$allowNegativeStock && $balance->on_hand < $line['quantity']) {
-                        throw new Exception("Insufficient stock for {$line['product_name']} (available: {$balance->on_hand}).");
+                    if (!$allowNegativeStock && $balance->on_hand < $baseQtyToDeduct) {
+                        throw new Exception("Insufficient stock for {$line['product_name']} (available: {$balance->on_hand} base units, needed: {$baseQtyToDeduct}).");
                     }
-                    $newOnHand = $balance->on_hand - $line['quantity'];
+                    $newOnHand = $balance->on_hand - $baseQtyToDeduct;
                     DB::table('inventory_balances')
                         ->where('id', $balance->id)
                         ->update([
@@ -175,11 +264,12 @@ class CheckoutService
                     'outlet_id' => $data['outlet_id'],
                     'product_id' => $line['product_id'],
                     'variant_id' => $line['variant_id'],
-                    'quantity_change' => -$line['quantity'],
+                    'quantity_change' => -$baseQtyToDeduct,
                     'movement_type' => 'sale',
                     'reference_type' => 'Sale',
                     'reference_id' => $saleId,
                     'created_by' => $cashier->id,
+                    'notes' => !empty($line['unit_name']) ? "Sold {$line['quantity']} × {$line['unit_name']} ({$baseQtyToDeduct} base units)" : null,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);

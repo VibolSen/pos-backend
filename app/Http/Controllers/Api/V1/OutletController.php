@@ -41,6 +41,62 @@ class OutletController extends Controller
         ]);
     }
 
+    public function show($id)
+    {
+        $outlet = DB::table('outlets as o')
+            ->where('o.id', $id)
+            ->select(
+                'o.*',
+                DB::raw('(SELECT COUNT(*) FROM users WHERE outlet_id = o.id) as staff_count'),
+                DB::raw('(SELECT COUNT(*) FROM registers WHERE outlet_id = o.id) as registers_count')
+            )
+            ->first();
+
+        if (!$outlet) {
+            return response()->json(['status' => 'error', 'message' => 'Outlet not found.'], 404);
+        }
+
+        $staff = DB::table('users')
+            ->where('outlet_id', $id)
+            ->select('id', 'name', 'email', 'role', 'is_active')
+            ->orderBy('name')
+            ->get();
+
+        $employees = DB::table('employees as e')
+            ->leftJoin('departments as d', 'e.department_id', '=', 'd.id')
+            ->where('e.outlet_id', $id)
+            ->select('e.id', 'e.employee_code', 'e.first_name', 'e.last_name', 'e.designation', 'e.employment_type', 'e.is_active', 'd.name as department_name')
+            ->orderBy('e.id', 'desc')
+            ->get()
+            ->map(function ($emp) {
+                $emp->full_name = trim($emp->first_name . ' ' . $emp->last_name);
+                return $emp;
+            });
+
+        $totalSales = round((float) DB::table('sales')
+            ->where('outlet_id', $id)
+            ->where('status', 'completed')
+            ->sum('grand_total'), 2);
+
+        $lowStockCount = (int) DB::table('inventory_balances')
+            ->where('outlet_id', $id)
+            ->where('on_hand', '<=', 5)
+            ->count();
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'outlet' => $outlet,
+                'summary' => [
+                    'total_sales' => $totalSales,
+                    'low_stock_count' => $lowStockCount,
+                ],
+                'staff' => $staff,
+                'employees' => $employees,
+            ],
+        ]);
+    }
+
     public function store(Request $request)
     {
         $validated = $request->validate([

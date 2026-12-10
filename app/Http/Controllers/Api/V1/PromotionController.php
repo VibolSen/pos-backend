@@ -32,6 +32,11 @@ class PromotionController extends Controller
             ->get(['id', 'name', 'category_id', 'selling_price as price'])
             ->keyBy('id');
 
+        $unitIds = array_values(array_unique(array_filter(array_map(fn ($i) => isset($i['unit_id']) ? (int) $i['unit_id'] : 0, $items))));
+        $units = (!empty($unitIds) && DB::getSchemaBuilder()->hasTable('product_units'))
+            ? DB::table('product_units')->whereIn('id', $unitIds)->get()->keyBy('id')
+            : collect();
+
         $lines = [];
         $subtotal = 0.0;
         foreach ($items as $item) {
@@ -41,7 +46,10 @@ class PromotionController extends Controller
             if (!$product || $qty <= 0) {
                 continue;
             }
-            $price = (float) $product->price;
+            $unit = !empty($item['unit_id']) ? $units->get((int) $item['unit_id']) : null;
+            $price = ($unit && (int) $unit->product_id === $pid)
+                ? (float) $unit->selling_price
+                : (float) $product->price;
             $lineTotal = round($price * $qty, 2);
             $subtotal += $lineTotal;
             $lines[] = [
@@ -324,6 +332,7 @@ class PromotionController extends Controller
             'subtotal' => 'required|numeric|min:0',
             'items' => 'nullable|array',
             'items.*.product_id' => 'required_with:items|integer',
+            'items.*.unit_id' => 'nullable|integer',
             'items.*.quantity' => 'required_with:items|integer|min:1',
         ]);
 
@@ -374,6 +383,7 @@ class PromotionController extends Controller
         $validated = $request->validate([
             'items' => 'nullable|array',
             'items.*.product_id' => 'required_with:items|integer',
+            'items.*.unit_id' => 'nullable|integer',
             'items.*.quantity' => 'required_with:items|integer|min:1',
             'subtotal' => 'nullable|numeric|min:0',
             'code' => 'nullable|string|max:64',

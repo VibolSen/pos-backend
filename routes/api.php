@@ -16,16 +16,21 @@ use App\Http\Controllers\Api\V1\DepartmentController;
 use App\Http\Controllers\Api\V1\EmployeeController;
 use App\Http\Controllers\Api\V1\EmvPaymentController;
 use App\Http\Controllers\Api\V1\ExpenseController;
+use App\Http\Controllers\Api\V1\FranchiseController;
 use App\Http\Controllers\Api\V1\GiftCardController;
 use App\Http\Controllers\Api\V1\ImportController;
+use App\Http\Controllers\Api\V1\IntegrationController;
 use App\Http\Controllers\Api\V1\InventoryController;
 use App\Http\Controllers\Api\V1\OfflineSyncController;
 use App\Http\Controllers\Api\V1\OutletController;
+use App\Http\Controllers\Api\V1\OverrideController;
 use App\Http\Controllers\Api\V1\ProductController;
+use App\Http\Controllers\Api\V1\ProductUnitController;
 use App\Http\Controllers\Api\V1\PromotionController;
 use App\Http\Controllers\Api\V1\PurchaseOrderController;
 use App\Http\Controllers\Api\V1\ReceiptDispatchController;
 use App\Http\Controllers\Api\V1\ReportController;
+use App\Http\Controllers\Api\V1\RestaurantController;
 use App\Http\Controllers\Api\V1\SaleController;
 use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\ShiftController;
@@ -47,6 +52,9 @@ Route::prefix('v1')->group(function () {
         Route::post('/auth/biometrics/register', [AuthController::class, 'registerBiometric']);
         Route::delete('/auth/biometrics/{id}', [AuthController::class, 'deleteBiometric']);
         Route::get('/settings', [SettingsController::class, 'index']);
+        Route::get('/pos/tile-layout', [SettingsController::class, 'getTileLayout']);
+        Route::put('/pos/tile-layout', [SettingsController::class, 'saveTileLayout']);
+        Route::get('/tenant/modules', [FranchiseController::class, 'modules']);
         Route::get('/reports/leaderboard', [ReportController::class, 'leaderboard']);
         Route::get('/customer/orders', [CustomerOrderController::class, 'myOrders']);
         Route::post('/customer/orders', [CustomerOrderController::class, 'store']);
@@ -60,6 +68,8 @@ Route::prefix('v1')->group(function () {
             Route::get('/admin/dashboard/widgets', [DashboardController::class, 'widgets']);
             Route::get('/admin/dashboard/charts', [DashboardController::class, 'charts']);
             Route::get('/reports/financial', [ReportController::class, 'financial']);
+            Route::get('/reports/reason-codes', [ReportController::class, 'reasonCodes']);
+            Route::get('/franchise/royalties', [FranchiseController::class, 'royalties']);
             Route::get('/expenses', [ExpenseController::class, 'index']);
             Route::post('/expenses', [ExpenseController::class, 'store']);
             Route::put('/expenses/{id}', [ExpenseController::class, 'update']);
@@ -70,18 +80,21 @@ Route::prefix('v1')->group(function () {
         Route::middleware('permission:operations.manage')->group(function () {
             // Customers
             Route::get('/customers', [CustomerController::class, 'index']);
+            Route::get('/customers/{id}', [CustomerController::class, 'show']);
             Route::post('/customers', [CustomerController::class, 'store']);
             Route::put('/customers/{id}', [CustomerController::class, 'update']);
             Route::delete('/customers/{id}', [CustomerController::class, 'destroy']);
 
             // Suppliers
             Route::get('/suppliers', [SupplierController::class, 'index']);
+            Route::get('/suppliers/{id}', [SupplierController::class, 'show']);
             Route::post('/suppliers', [SupplierController::class, 'store']);
             Route::put('/suppliers/{id}', [SupplierController::class, 'update']);
             Route::delete('/suppliers/{id}', [SupplierController::class, 'destroy']);
 
             // Outlets / Stores
             Route::get('/outlets', [OutletController::class, 'index']);
+            Route::get('/outlets/{id}', [OutletController::class, 'show']);
             Route::post('/outlets', [OutletController::class, 'store']);
             Route::put('/outlets/{id}', [OutletController::class, 'update']);
             Route::delete('/outlets/{id}', [OutletController::class, 'destroy']);
@@ -93,6 +106,7 @@ Route::prefix('v1')->group(function () {
             Route::delete('/departments/{id}', [DepartmentController::class, 'destroy']);
 
             Route::get('/employees', [EmployeeController::class, 'index']);
+            Route::get('/employees/{id}', [EmployeeController::class, 'show']);
             Route::post('/employees', [EmployeeController::class, 'store']);
             Route::post('/employees/post-payroll', [EmployeeController::class, 'postPayroll']);
             Route::put('/employees/{id}', [EmployeeController::class, 'update']);
@@ -105,9 +119,13 @@ Route::prefix('v1')->group(function () {
             Route::delete('/promotions/{id}', [PromotionController::class, 'destroy']);
         });
 
-        // System Settings
+        // System Settings, Tenant Modules & Integrations
         Route::middleware('permission:settings.manage')->group(function () {
             Route::put('/settings', [SettingsController::class, 'update']);
+            Route::put('/tenant/modules', [FranchiseController::class, 'updateModules']);
+            Route::post('/integrations/erp/export-gl', [IntegrationController::class, 'exportGl']);
+            Route::post('/integrations/ecommerce/sync', [IntegrationController::class, 'syncEcommerce']);
+            Route::get('/integrations/logs', [IntegrationController::class, 'logs']);
         });
 
         // Inventory Operations & Catalog Taxonomies
@@ -119,6 +137,10 @@ Route::prefix('v1')->group(function () {
             Route::post('/inventory/batches', [BatchController::class, 'store']);
             Route::put('/inventory/batches/{id}', [BatchController::class, 'update']);
             Route::delete('/inventory/batches/{id}', [BatchController::class, 'destroy']);
+            Route::get('/inventory/units', [ProductUnitController::class, 'index']);
+            Route::post('/inventory/units', [ProductUnitController::class, 'store']);
+            Route::put('/inventory/units/{id}', [ProductUnitController::class, 'update']);
+            Route::delete('/inventory/units/{id}', [ProductUnitController::class, 'destroy']);
             Route::post('/inventory/receive', [InventoryController::class, 'receive']);
             Route::post('/inventory/adjust', [InventoryController::class, 'adjust']);
             Route::get('/inventory/transfers', [StockTransferController::class, 'index']);
@@ -159,6 +181,7 @@ Route::prefix('v1')->group(function () {
         Route::middleware('permission:users.manage')->group(function () {
             Route::get('/audit-logs', [AuditLogController::class, 'index']);
             Route::get('/users', [UserController::class, 'index']);
+            Route::get('/users/{id}', [UserController::class, 'show']);
             Route::get('/roles/permissions', [UserController::class, 'permissions']);
             Route::post('/roles', [UserController::class, 'storeRole']);
             Route::put('/roles/permissions/{role}', [UserController::class, 'updatePermissions']);
@@ -169,8 +192,25 @@ Route::prefix('v1')->group(function () {
             Route::delete('/users/{id}', [UserController::class, 'destroy']);
         });
 
-        // Supervisor PIN Verification Override
+        // Supervisor PIN Verification & Remote QR Override
         Route::post('/auth/verify-pin', [UserController::class, 'verifyPin']);
+        Route::post('/auth/override-requests', [OverrideController::class, 'createRequest']);
+        Route::get('/auth/override-requests/{token}', [OverrideController::class, 'status']);
+        Route::post('/auth/override-requests/{token}/approve', [OverrideController::class, 'approve']);
+
+        // Restaurant / F&B Tables, Modifiers & KDS
+        Route::get('/restaurant/tables', [RestaurantController::class, 'tablesIndex']);
+        Route::post('/restaurant/tables', [RestaurantController::class, 'tablesStore']);
+        Route::put('/restaurant/tables/{id}', [RestaurantController::class, 'tablesUpdate']);
+        Route::delete('/restaurant/tables/{id}', [RestaurantController::class, 'tablesDestroy']);
+        Route::patch('/restaurant/tables/{id}/status', [RestaurantController::class, 'tablesStatus']);
+        Route::post('/restaurant/tables/{id}/transfer', [RestaurantController::class, 'tablesTransfer']);
+        Route::get('/restaurant/modifiers', [RestaurantController::class, 'modifiersIndex']);
+        Route::post('/restaurant/modifiers', [RestaurantController::class, 'modifiersStore']);
+        Route::delete('/restaurant/modifiers/{id}', [RestaurantController::class, 'modifiersDestroy']);
+        Route::get('/kds/orders', [RestaurantController::class, 'kdsIndex']);
+        Route::post('/kds/orders', [RestaurantController::class, 'kdsStore']);
+        Route::patch('/kds/orders/{id}/status', [RestaurantController::class, 'kdsUpdateStatus']);
 
         // Catalog & Barcode Scanner (Accessible to all authenticated staff & clerks)
         Route::get('/products', [ProductController::class, 'index']);

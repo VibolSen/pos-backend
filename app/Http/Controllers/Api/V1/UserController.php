@@ -69,6 +69,66 @@ class UserController extends Controller
         ]);
     }
 
+    public function show($id)
+    {
+        $u = DB::table('users as u')
+            ->leftJoin('outlets as o', 'u.outlet_id', '=', 'o.id')
+            ->leftJoin('employees as e', 'e.user_id', '=', 'u.id')
+            ->leftJoin('departments as d', 'e.department_id', '=', 'd.id')
+            ->where('u.id', $id)
+            ->select(
+                'u.id',
+                'u.name',
+                'u.email',
+                'u.role',
+                'u.outlet_id',
+                'u.is_active',
+                'u.email_verified_at',
+                'u.created_at',
+                'u.updated_at',
+                'o.name as outlet_name',
+                'o.code as outlet_code',
+                'e.id as employee_id',
+                'e.employee_code',
+                'e.designation as employee_designation',
+                'd.name as department_name',
+                DB::raw("CASE WHEN u.pin_code IS NOT NULL AND u.pin_code != '' THEN 1 ELSE 0 END as has_pin")
+            )
+            ->first();
+
+        if (!$u) {
+            return response()->json(['status' => 'error', 'message' => 'User not found.'], 404);
+        }
+
+        $u->has_pin = (bool) $u->has_pin;
+        $u->capabilities = RolePermissions::capabilitiesFor($u->role);
+
+        $biometrics = DB::getSchemaBuilder()->hasTable('user_biometrics')
+            ? DB::table('user_biometrics')
+                ->where('user_id', $u->id)
+                ->select('id', 'credential_id', 'device_name', 'last_used_at', 'created_at')
+                ->orderByDesc('id')
+                ->get()
+            : [];
+
+        $auditLogs = DB::getSchemaBuilder()->hasTable('audit_logs')
+            ? DB::table('audit_logs')
+                ->where('user_id', $u->id)
+                ->orderByDesc('id')
+                ->limit(20)
+                ->get()
+            : [];
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'user' => $u,
+                'biometrics' => $biometrics,
+                'recent_audit_logs' => $auditLogs,
+            ],
+        ]);
+    }
+
     public function permissions()
     {
         return response()->json([

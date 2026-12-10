@@ -103,6 +103,62 @@ class EmployeeController extends Controller
         ]);
     }
 
+    public function show($id)
+    {
+        $emp = DB::table('employees as e')
+            ->leftJoin('departments as d', 'e.department_id', '=', 'd.id')
+            ->leftJoin('outlets as o', 'e.outlet_id', '=', 'o.id')
+            ->leftJoin('users as u', 'e.user_id', '=', 'u.id')
+            ->where('e.id', $id)
+            ->select(
+                'e.*',
+                'd.name as department_name',
+                'o.name as outlet_name',
+                'u.name as user_name',
+                'u.email as user_email',
+                'u.role as user_role',
+                'u.is_active as user_is_active'
+            )
+            ->first();
+
+        if (!$emp) {
+            return response()->json(['status' => 'error', 'message' => 'Employee not found.'], 404);
+        }
+
+        $emp->full_name = trim($emp->first_name . ' ' . $emp->last_name);
+        $emp->shifts_count = $emp->user_id ? (int) DB::table('shifts')->where('user_id', $emp->user_id)->count() : 0;
+        $emp->sales_count = $emp->user_id ? (int) DB::table('sales')->where('user_id', $emp->user_id)->where('status', 'completed')->count() : 0;
+        $emp->total_sales = $emp->user_id ? round((float) DB::table('sales')->where('user_id', $emp->user_id)->where('status', 'completed')->sum('grand_total'), 2) : 0.0;
+
+        $recentShifts = $emp->user_id
+            ? DB::table('shifts as sh')
+                ->leftJoin('outlets as o', 'sh.outlet_id', '=', 'o.id')
+                ->where('sh.user_id', $emp->user_id)
+                ->select('sh.*', 'o.name as outlet_name')
+                ->orderByDesc('sh.id')
+                ->limit(15)
+                ->get()
+            : [];
+
+        $payrollExpenses = DB::getSchemaBuilder()->hasTable('expenses')
+            ? DB::table('expenses')
+                ->where('category', 'Payroll')
+                ->where('title', 'like', "%{$emp->employee_code}%")
+                ->orderByDesc('expense_date')
+                ->limit(12)
+                ->get()
+            : [];
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'employee' => $emp,
+                'recent_shifts' => $recentShifts,
+                'payroll_expenses' => $payrollExpenses,
+            ],
+        ]);
+    }
+
     public function store(Request $request)
     {
         $validated = $request->validate([

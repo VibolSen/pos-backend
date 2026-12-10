@@ -188,4 +188,115 @@ class ReportController extends Controller
             ],
         ]);
     }
+
+    /**
+     * GET /api/v1/reports/reason-codes
+     * Staff reason-code analytics for manual discounts, voids, and refunds.
+     */
+    public function reasonCodes(Request $request)
+    {
+        $from = $request->query('from', now()->startOfMonth()->toDateString());
+        $to = $request->query('to', now()->toDateString());
+        $outletId = $request->query('outlet_id');
+
+        $discountQuery = DB::table('sales as s')
+            ->leftJoin('users as u', 's.user_id', '=', 'u.id')
+            ->where('s.discount_total', '>', 0)
+            ->whereDate('s.created_at', '>=', $from)
+            ->whereDate('s.created_at', '<=', $to);
+
+        if ($outletId) {
+            $discountQuery->where('s.outlet_id', (int) $outletId);
+        }
+
+        $discountRows = $discountQuery
+            ->selectRaw("s.user_id, COALESCE(u.name, 'Unknown') as staff_name, COALESCE(NULLIF(s.discount_reason, ''), 'Unspecified') as reason, COUNT(*) as count, COALESCE(SUM(s.discount_total), 0) as total_amount")
+            ->groupBy('s.user_id', 'u.name', 's.discount_reason')
+            ->orderByDesc('total_amount')
+            ->get();
+
+        $voidRefundQuery = DB::table('audit_logs as a')
+            ->leftJoin('users as u', 'a.user_id', '=', 'u.id')
+            ->whereIn('a.action', ['sale.voided', 'sale.refunded', 'sale.cancelled'])
+            ->whereDate('a.created_at', '>=', $from)
+            ->whereDate('a.created_at', '<=', $to);
+
+        $voidRefundRows = $voidRefundQuery
+            ->selectRaw("a.user_id, COALESCE(u.name, 'System') as staff_name, a.action, a.new_values")
+            ->orderByDesc('a.id')
+            ->limit(200)
+            ->get()
+            ->groupBy(function ($row) {
+                $decoded = $row->new_values ? json_decode($row->new_values, true) : null;
+                $reason = is_array($decoded) && !empty($decoded['description']) ? $decoded['description'] : 'Unspecified';
+                return ($row->user_id ?? 0) . '|' . $row->action . '|' . $reason;
+            })
+            ->map(function ($group) {
+                $first = $group->first();
+                $decoded = $first->new_values ? json_decode($first->new_values, true) : null;
+                $reason = is_array($decoded) && !empty($decoded['description']) ? $decoded['description'] : 'Unspecified';
+                return (object) [
+                    'user_id' => $first->user_id,
+                    'staff_name' => $first->staff_name,
+                    'action' => $first->action,
+                    'reason' => $reason,
+                    'count' => $group->count(),
+                ];
+            })
+            ->values();
+
+        // Aggregate per staff member
+        $staffMap = [];
+        foreach ($discountRows as $row) {
+            $key = $row->user_id ?? 0;
+            if (!isset($staffMap[$key])) {
+                $staffMap[$key] = [
+                    'user_id' => $row->user_id,
+                    'staff_name' => $row->staff_name,
+                    'discount_count' => 0,
+                    'discount_total' => 0.0,
+                    'void_count' => 0,
+                    'refund_count' => 0,
+                ];
+            }
+            $staffMap[$key]['discount_count'] += (int) $row->count;
+            $staffMap[$key]['discount_total'] += round((float) $row->total_amount, 2);
+        }
+
+        foreach ($voidRefundRows as $row) {
+            $key = $row->user_id ?? 0;
+            if (!isset($staffMap[$key])) {
+                $staffMap[$key] = [
+                    'user_id' => $row->user_id,
+                    'staff_name' => $row->staff_name,
+                    'discount_count' => 0,
+                    'discount_total' => 0.0,
+                    'void_count' => 0,
+                    'refund_count' => 0,
+                ];
+            }
+            if ($row->action === 'sale.refunded') {
+                $staffMap[$key]['refund_count'] += (int) $row->count;
+            } else {
+                $staffMap[$key]['void_count'] += (int) $row->count;
+            }
+        }
+
+        $byStaff = array_values(array_map(function ($item) {
+            $item['total_incidents'] = $item['discount_count'] + $item['void_count'] + $item['refund_count'];
+            return $item;
+        }, $staffMap));
+
+        usort($byStaff, fn ($a, $b) => $b['total_incidents'] <=> $a['total_incidents']);
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'range' => ['from' => $from, 'to' => $to],
+                'discount_reasons' => $discountRows,
+                'void_refund_reasons' => $voidRefundRows,
+                'by_staff' => $byStaff,
+            ],
+        ]);
+    }
 }

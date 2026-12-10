@@ -791,4 +791,115 @@ class PosApiTest extends TestCase
 
         $this->actingAs($admin)->deleteJson('/api/v1/roles/store_auditor')->assertStatus(200);
     }
+
+    public function test_roadmap_features_end_to_end(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+        $product = DB::table('products')->first();
+        $this->assertNotNull($product);
+
+        // #39 Training Mode — returns TRAIN- receipt without creating a DB sale
+        $initialSalesCount = DB::table('sales')->count();
+        $trainRes = $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => 1,
+            'register_id' => 1,
+            'idempotency_key' => 'train-' . uniqid(),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'tender_type' => 'cash',
+            'training_mode' => true,
+        ])->assertStatus(201);
+        $this->assertStringStartsWith('TRAIN-', $trainRes->json('data.sale.receipt_number'));
+        $this->assertSame($initialSalesCount, DB::table('sales')->count());
+
+        // #38 & #40 Real checkout with discount_reason, service_charge, and gapless GDT tax_invoice_number
+        $saleRes = $this->actingAs($admin)->postJson('/api/v1/sales', [
+            'outlet_id' => 1,
+            'register_id' => 1,
+            'idempotency_key' => 'gdt-' . uniqid(),
+            'items' => [['product_id' => $product->id, 'quantity' => 1]],
+            'tender_type' => 'cash',
+            'discount_total' => 0.50,
+            'discount_reason' => 'VIP customer',
+            'service_charge' => 0.25,
+            'order_type' => 'dine_in',
+        ])->assertStatus(201);
+        $this->assertStringStartsWith('INV-', (string) $saleRes->json('data.sale.tax_invoice_number'));
+
+        // #38 Reason-code analytics
+        $this->actingAs($admin)->getJson('/api/v1/reports/reason-codes')
+            ->assertStatus(200)
+            ->assertJsonStructure(['data' => ['discount_reasons', 'void_refund_reasons', 'by_staff']]);
+
+        // #39 Customer marketing consent
+        $custRes = $this->actingAs($admin)->postJson('/api/v1/customers', [
+            'name' => 'Consent Customer',
+            'email' => 'consent@example.com',
+            'marketing_consent' => true,
+        ])->assertStatus(201);
+        $this->assertNotNull($custRes->json('data.id'));
+
+        // #40 POS tile layout save & fetch
+        $this->actingAs($admin)->putJson('/api/v1/pos/tile-layout', [
+            'product_ids' => [$product->id],
+        ])->assertStatus(200);
+        $this->actingAs($admin)->getJson('/api/v1/pos/tile-layout')
+            ->assertStatus(200)
+            ->assertJsonPath('data.product_ids.0', $product->id);
+
+        // #36 Restaurant tables, modifiers & KDS
+        $t1 = $this->actingAs($admin)->postJson('/api/v1/restaurant/tables', [
+            'name' => 'T-01',
+            'zone' => 'Patio',
+            'seats' => 4,
+        ])->assertStatus(201)->json('data.id');
+        $t2 = $this->actingAs($admin)->postJson('/api/v1/restaurant/tables', [
+            'name' => 'T-02',
+            'zone' => 'Patio',
+            'seats' => 4,
+        ])->assertStatus(201)->json('data.id');
+        $this->actingAs($admin)->patchJson("/api/v1/restaurant/tables/{$t1}/status", ['status' => 'occupied'])->assertStatus(200);
+        $kdsId = $this->actingAs($admin)->postJson('/api/v1/kds/orders', [
+            'table_id' => $t1,
+            'order_type' => 'dine_in',
+            'items' => [['name' => 'Iced Latte', 'quantity' => 2]],
+        ])->assertStatus(201)->json('data.id');
+        $this->actingAs($admin)->postJson("/api/v1/restaurant/tables/{$t1}/transfer", ['target_table_id' => $t2])->assertStatus(200);
+        $this->actingAs($admin)->patchJson("/api/v1/kds/orders/{$kdsId}/status", ['status' => 'preparing'])->assertStatus(200);
+        $this->actingAs($admin)->getJson('/api/v1/kds/orders')->assertStatus(200);
+        $modId = $this->actingAs($admin)->postJson('/api/v1/restaurant/modifiers', [
+            'group_name' => 'Sugar',
+            'name' => 'Less Sugar',
+            'price_delta' => 0,
+        ])->assertStatus(201)->json('data.id');
+        $this->actingAs($admin)->deleteJson("/api/v1/restaurant/modifiers/{$modId}")->assertStatus(200);
+
+        // #37 Franchise & tenant modules
+        $this->actingAs($admin)->putJson('/api/v1/tenant/modules', [
+            'tenant_plan' => 'enterprise',
+            'franchise_royalty_pct' => 6,
+        ])->assertStatus(200);
+        $this->actingAs($admin)->getJson('/api/v1/franchise/royalties')
+            ->assertStatus(200)
+            ->assertJsonPath('data.royalty_pct', 6);
+
+        // #41 Remote QR override & ERP GL export
+        $token = $this->actingAs($admin)->postJson('/api/v1/auth/override-requests', [
+            'action' => 'discount_override',
+            'reason' => 'VIP 20%',
+        ])->assertStatus(201)->json('data.token');
+        $this->actingAs($admin)->postJson("/api/v1/auth/override-requests/{$token}/approve", ['decision' => 'approved'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'approved');
+        $this->actingAs($admin)->postJson('/api/v1/integrations/erp/export-gl', [
+            'provider' => 'quickbooks',
+        ])->assertStatus(200)->assertJsonStructure(['data' => ['entries']]);
+
+        // #42 E-Commerce sync & logs
+        $this->actingAs($admin)->postJson('/api/v1/integrations/ecommerce/sync', [
+            'provider' => 'shopify',
+            'store_url' => 'https://demo.myshopify.com',
+        ])->assertStatus(200);
+        $this->actingAs($admin)->getJson('/api/v1/integrations/logs')
+            ->assertStatus(200);
+    }
 }

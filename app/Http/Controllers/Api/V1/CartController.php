@@ -14,6 +14,9 @@ class CartController extends Controller
         $validated = $request->validate([
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|integer',
+            'items.*.unit_id' => 'nullable|integer',
+            'items.*.unit_name' => 'nullable|string|max:64',
+            'items.*.unit_multiplier' => 'nullable|integer|min:1',
             'items.*.name' => 'required|string',
             'items.*.price' => 'required|numeric',
             'items.*.qty' => 'required|integer|min:1',

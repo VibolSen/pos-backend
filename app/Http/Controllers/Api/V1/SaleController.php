@@ -201,8 +201,10 @@ class SaleController extends Controller
                 ->lockForUpdate()
                 ->first();
 
+            $restoreQty = $line->quantity * max(1, (int) ($line->unit_multiplier ?? 1));
+
             if ($balance) {
-                $newOnHand = $balance->on_hand + $line->quantity;
+                $newOnHand = $balance->on_hand + $restoreQty;
                 DB::table('inventory_balances')->where('id', $balance->id)->update([
                     'on_hand' => $newOnHand,
                     'available' => $newOnHand - $balance->reserved,
@@ -214,12 +216,12 @@ class SaleController extends Controller
                 'outlet_id' => $sale->outlet_id,
                 'product_id' => $line->product_id,
                 'variant_id' => $line->variant_id,
-                'quantity_change' => $line->quantity,
+                'quantity_change' => $restoreQty,
                 'movement_type' => $movementType,
                 'reference_type' => 'Sale',
                 'reference_id' => $sale->id,
                 'created_by' => $userId,
-                'notes' => "Restored from {$sale->receipt_number}",
+                'notes' => "Restored from {$sale->receipt_number}" . (!empty($line->unit_name) ? " ({$line->quantity} × {$line->unit_name})" : ''),
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);

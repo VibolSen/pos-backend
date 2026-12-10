@@ -32,6 +32,36 @@ class SupplierController extends Controller
         ]);
     }
 
+    public function show($id)
+    {
+        $supplier = DB::table('suppliers')->where('id', $id)->first();
+        if (!$supplier) {
+            return response()->json(['status' => 'error', 'message' => 'Supplier not found.'], 404);
+        }
+
+        $purchaseOrders = DB::table('purchase_orders as po')
+            ->leftJoin('outlets as o', 'po.outlet_id', '=', 'o.id')
+            ->where('po.supplier_id', $id)
+            ->select('po.*', 'o.name as outlet_name')
+            ->orderByDesc('po.id')
+            ->limit(25)
+            ->get();
+
+        $totalPoSpend = round((float) DB::table('purchase_orders')
+            ->where('supplier_id', $id)
+            ->where('status', '!=', 'cancelled')
+            ->sum('total_amount'), 2);
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'supplier' => $supplier,
+                'total_po_spend' => $totalPoSpend,
+                'purchase_orders' => $purchaseOrders,
+            ],
+        ]);
+    }
+
     public function store(Request $request)
     {
         $validated = $request->validate([

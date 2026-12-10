@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\AuditLogger;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -35,11 +36,21 @@ class ShiftController extends Controller
             });
         }
 
-        $shifts = $query->orderByDesc('sh.id')->limit(100)->get();
+        $threshold = (float) (SettingsController::allSettings()['cash_variance_alert_threshold'] ?? 5);
+
+        $shifts = $query->orderByDesc('sh.id')->limit(100)->get()->map(function ($shift) use ($threshold) {
+            $variance = $shift->cash_variance !== null ? (float) $shift->cash_variance : null;
+            $shift->variance_alert = $shift->status === 'closed' && $variance !== null && abs($variance) > $threshold;
+            $shift->variance_threshold = $threshold;
+            return $shift;
+        });
 
         return response()->json([
             'status' => 'success',
             'data' => $shifts,
+            'meta' => [
+                'variance_threshold' => $threshold,
+            ],
         ]);
     }
 
@@ -276,7 +287,11 @@ class ShiftController extends Controller
 
         $expectedCash = $shift->opening_float + $cashSales + $cashIn - $cashOut;
         $countedCash = (float)$validated['counted_cash'];
-        $cashVariance = $countedCash - $expectedCash;
+        $cashVariance = round($countedCash - $expectedCash, 2);
+
+        $settings = SettingsController::allSettings();
+        $threshold = (float) ($settings['cash_variance_alert_threshold'] ?? 5);
+        $varianceAlert = abs($cashVariance) > $threshold;
 
         DB::table('shifts')->where('id', $shift->id)->update([
             'closed_at' => now(),
@@ -288,14 +303,28 @@ class ShiftController extends Controller
             'updated_at' => now(),
         ]);
 
+        if ($varianceAlert) {
+            AuditLogger::log(
+                $request,
+                'shift.variance_alert',
+                'shift',
+                (int) $shift->id,
+                "Cash variance $" . number_format($cashVariance, 2) . " exceeded threshold $" . number_format($threshold, 2)
+            );
+        }
+
         return response()->json([
             'status' => 'success',
-            'message' => 'Shift closed successfully.',
+            'message' => $varianceAlert
+                ? "Shift closed with cash variance alert ($" . number_format($cashVariance, 2) . ")."
+                : 'Shift closed successfully.',
             'data' => [
                 'shift_id' => $shift->id,
                 'expected_cash' => $expectedCash,
                 'counted_cash' => $countedCash,
                 'cash_variance' => $cashVariance,
+                'variance_alert' => $varianceAlert,
+                'variance_threshold' => $threshold,
             ],
         ]);
     }

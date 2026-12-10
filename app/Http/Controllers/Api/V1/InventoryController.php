@@ -136,6 +136,7 @@ class InventoryController extends Controller
             'supplier_name' => 'nullable|string|max:255',
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|integer|exists:products,id',
+            'items.*.unit_id' => 'nullable|integer|exists:product_units,id',
             'items.*.quantity' => 'required|integer|min:1',
             'items.*.unit_cost' => 'nullable|numeric|min:0',
         ]);
@@ -149,7 +150,22 @@ class InventoryController extends Controller
         DB::transaction(function () use ($validated, $userId, $outletId, $poNumber) {
             foreach ($validated['items'] as $item) {
                 $productId = $item['product_id'];
-                $qty = $item['quantity'];
+                $rawQty = (int) $item['quantity'];
+                $unitNote = '';
+                $qty = $rawQty;
+
+                if (!empty($item['unit_id']) && DB::getSchemaBuilder()->hasTable('product_units')) {
+                    $unit = DB::table('product_units')
+                        ->where('id', (int) $item['unit_id'])
+                        ->where('product_id', $productId)
+                        ->first();
+                    if ($unit) {
+                        $mult = max(1, (int) $unit->conversion_factor);
+                        $qty = $rawQty * $mult;
+                        $unitNote = " [{$rawQty} × {$unit->unit_name} = {$qty} base units]";
+                    }
+                }
+
                 $unitCost = $item['unit_cost'] ?? null;
 
                 // Update or insert balance
@@ -188,7 +204,7 @@ class InventoryController extends Controller
                     'quantity_change' => $qty,
                     'unit_cost' => $unitCost,
                     'reference_type' => 'purchase_order',
-                    'notes' => 'Stock received from PO: ' . $poNumber . (!empty($validated['supplier_name']) ? ' (' . $validated['supplier_name'] . ')' : ''),
+                    'notes' => 'Stock received from PO: ' . $poNumber . (!empty($validated['supplier_name']) ? ' (' . $validated['supplier_name'] . ')' : '') . $unitNote,
                     'created_at' => now(),
                     'updated_at' => now(),
                 ]);

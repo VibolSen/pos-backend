@@ -64,6 +64,23 @@ class SettingsController extends Controller
         'pin_required_void' => '0',
         'pin_required_refund' => '0',
         'max_cashier_discount_pct' => '10',
+        'cash_variance_alert_threshold' => '5',
+        'service_charge_pct' => '0',
+
+        // Tenant Plan & Module Toggles (B2B Franchise / SaaS)
+        'tenant_plan' => 'enterprise',
+        'module_restaurant' => '1',
+        'module_franchise' => '1',
+        'module_hrm' => '1',
+        'module_integrations' => '1',
+        'franchise_royalty_pct' => '5',
+
+        // ERP & E-Commerce Integrations
+        'erp_provider' => 'quickbooks',
+        'erp_enabled' => '0',
+        'ecom_provider' => 'shopify',
+        'ecom_store_url' => '',
+        'ecom_enabled' => '0',
 
         // Inventory & PO
         'low_stock_threshold' => '10',
@@ -152,6 +169,23 @@ class SettingsController extends Controller
             'pin_required_void' => 'nullable|in:0,1',
             'pin_required_refund' => 'nullable|in:0,1',
             'max_cashier_discount_pct' => 'nullable|numeric|min:0|max:100',
+            'cash_variance_alert_threshold' => 'nullable|numeric|min:0',
+            'service_charge_pct' => 'nullable|numeric|min:0|max:100',
+
+            // Tenant Plan & Module Toggles
+            'tenant_plan' => 'nullable|in:starter,pro,enterprise',
+            'module_restaurant' => 'nullable|in:0,1',
+            'module_franchise' => 'nullable|in:0,1',
+            'module_hrm' => 'nullable|in:0,1',
+            'module_integrations' => 'nullable|in:0,1',
+            'franchise_royalty_pct' => 'nullable|numeric|min:0|max:100',
+
+            // ERP & E-Commerce Integrations
+            'erp_provider' => 'nullable|in:quickbooks,xero,sap',
+            'erp_enabled' => 'nullable|in:0,1',
+            'ecom_provider' => 'nullable|in:shopify,woocommerce',
+            'ecom_store_url' => 'nullable|string|max:500',
+            'ecom_enabled' => 'nullable|in:0,1',
 
             // Inventory & PO
             'low_stock_threshold' => 'nullable|integer|min:0|max:100000',
@@ -226,6 +260,65 @@ class SettingsController extends Controller
                 ->select('id', 'name', 'email', 'role', 'outlet_id', 'is_active')
                 ->where('id', $user->id)
                 ->first(),
+        ]);
+    }
+
+    public function getTileLayout(Request $request)
+    {
+        $user = $request->user();
+        $row = DB::table('user_terminal_layouts')
+            ->where('user_id', $user->id)
+            ->first();
+
+        $layout = [];
+        if ($row && $row->product_order) {
+            $decoded = json_decode($row->product_order, true);
+            if (is_array($decoded)) {
+                $layout = $decoded;
+            }
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'data' => [
+                'product_ids' => $layout,
+            ],
+        ]);
+    }
+
+    public function saveTileLayout(Request $request)
+    {
+        $user = $request->user();
+        $validated = $request->validate([
+            'product_ids' => 'required|array',
+            'product_ids.*' => 'integer',
+        ]);
+
+        $json = json_encode(array_values($validated['product_ids']));
+        $exists = DB::table('user_terminal_layouts')->where('user_id', $user->id)->exists();
+
+        if ($exists) {
+            DB::table('user_terminal_layouts')
+                ->where('user_id', $user->id)
+                ->update([
+                    'product_order' => $json,
+                    'updated_at' => now(),
+                ]);
+        } else {
+            DB::table('user_terminal_layouts')->insert([
+                'user_id' => $user->id,
+                'product_order' => $json,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'Terminal tile layout saved.',
+            'data' => [
+                'product_ids' => array_values($validated['product_ids']),
+            ],
         ]);
     }
 }

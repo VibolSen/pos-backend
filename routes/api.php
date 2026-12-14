@@ -36,6 +36,7 @@ use App\Http\Controllers\Api\V1\SettingsController;
 use App\Http\Controllers\Api\V1\ShiftController;
 use App\Http\Controllers\Api\V1\StockTransferController;
 use App\Http\Controllers\Api\V1\SupplierController;
+use App\Http\Controllers\Api\V1\UploadController;
 use App\Http\Controllers\Api\V1\UserController;
 
 Route::prefix('v1')->group(function () {
@@ -48,9 +49,15 @@ Route::prefix('v1')->group(function () {
     Route::middleware('auth:sanctum')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::put('/me/profile', [SettingsController::class, 'updateProfile']);
+        Route::post('/me/avatar', [UploadController::class, 'uploadMyAvatar']);
+        Route::delete('/me/avatar', [UploadController::class, 'deleteMyAvatar']);
         Route::get('/auth/biometrics', [AuthController::class, 'listBiometrics']);
         Route::post('/auth/biometrics/register', [AuthController::class, 'registerBiometric']);
         Route::delete('/auth/biometrics/{id}', [AuthController::class, 'deleteBiometric']);
+        Route::get('/security/sessions', [AuthController::class, 'listSessions']);
+        Route::delete('/security/sessions/{id}', [AuthController::class, 'revokeSession']);
+        Route::post('/security/sessions/revoke-all', [AuthController::class, 'revokeAllOtherSessions']);
+        Route::get('/security/alerts', [AuthController::class, 'securityAlerts'])->middleware('permission:settings.manage,users.manage');
         Route::get('/settings', [SettingsController::class, 'index']);
         Route::get('/pos/tile-layout', [SettingsController::class, 'getTileLayout']);
         Route::put('/pos/tile-layout', [SettingsController::class, 'saveTileLayout']);
@@ -117,6 +124,12 @@ Route::prefix('v1')->group(function () {
             Route::post('/promotions', [PromotionController::class, 'store']);
             Route::put('/promotions/{id}', [PromotionController::class, 'update']);
             Route::delete('/promotions/{id}', [PromotionController::class, 'destroy']);
+        });
+
+        // Media Uploads (MinIO Only)
+        Route::middleware('permission:catalog.manage,settings.manage,operations.manage,users.manage')->group(function () {
+            Route::post('/uploads/image', [UploadController::class, 'uploadImage']);
+            Route::delete('/uploads/image', [UploadController::class, 'deleteImage']);
         });
 
         // System Settings, Tenant Modules & Integrations

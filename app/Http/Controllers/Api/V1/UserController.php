@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Services\AuditLogger;
+use App\Services\MinioMediaService;
+use App\Services\SecurityService;
 use App\Support\RolePermissions;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -38,6 +40,7 @@ class UserController extends Controller
                 'u.id',
                 'u.name',
                 'u.email',
+                'u.avatar_url',
                 'u.role',
                 'u.outlet_id',
                 'u.is_active',
@@ -80,6 +83,7 @@ class UserController extends Controller
                 'u.id',
                 'u.name',
                 'u.email',
+                'u.avatar_url',
                 'u.role',
                 'u.outlet_id',
                 'u.is_active',
@@ -274,15 +278,28 @@ class UserController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'email' => 'required|email|max:255|unique:users,email',
+            'avatar_url' => 'nullable|string|max:500',
             'password' => 'required|string|min:6',
             'role' => ['required', 'string', Rule::in($allowedRoles)],
             'outlet_id' => 'nullable|integer',
             'pin_code' => 'nullable|string|max:10',
         ]);
 
+        if (!MinioMediaService::isAllowedUrl($validated['avatar_url'] ?? null)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'User profile photos must be uploaded to MinIO storage.',
+            ], 422);
+        }
+
+        if ($pwErr = SecurityService::validatePasswordStrength($validated['password'])) {
+            return response()->json(['status' => 'error', 'message' => $pwErr], 422);
+        }
+
         $userId = DB::table('users')->insertGetId([
             'name' => $validated['name'],
             'email' => $validated['email'],
+            'avatar_url' => $validated['avatar_url'] ?? null,
             'password' => Hash::make($validated['password']),
             'pin_code' => !empty($validated['pin_code']) ? Hash::make($validated['pin_code']) : null,
             'role' => $validated['role'],
@@ -306,6 +323,7 @@ class UserController extends Controller
         $validated = $request->validate([
             'name' => 'sometimes|string|max:255',
             'email' => ['sometimes', 'email', 'max:255', Rule::unique('users')->ignore($id)],
+            'avatar_url' => 'sometimes|nullable|string|max:500',
             'password' => 'nullable|string|min:6',
             'role' => ['sometimes', 'string', Rule::in($allowedRoles)],
             'outlet_id' => 'sometimes|nullable|integer',
@@ -313,9 +331,19 @@ class UserController extends Controller
             'is_active' => 'sometimes|boolean',
         ]);
 
+        if (array_key_exists('avatar_url', $validated) && !MinioMediaService::isAllowedUrl($validated['avatar_url'])) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'User profile photos must be uploaded to MinIO storage.',
+            ], 422);
+        }
+
+        $existing = DB::table('users')->where('id', $id)->first();
+
         $updateData = [];
         if (isset($validated['name'])) $updateData['name'] = $validated['name'];
         if (isset($validated['email'])) $updateData['email'] = $validated['email'];
+        if (array_key_exists('avatar_url', $validated)) $updateData['avatar_url'] = $validated['avatar_url'];
         if (isset($validated['role'])) $updateData['role'] = $validated['role'];
         if (array_key_exists('outlet_id', $validated)) $updateData['outlet_id'] = $validated['outlet_id'];
         if (array_key_exists('pin_code', $validated)) {
@@ -323,11 +351,23 @@ class UserController extends Controller
         }
         if (isset($validated['is_active'])) $updateData['is_active'] = $validated['is_active'];
         if (!empty($validated['password'])) {
+            if ($pwErr = SecurityService::validatePasswordStrength($validated['password'])) {
+                return response()->json(['status' => 'error', 'message' => $pwErr], 422);
+            }
             $updateData['password'] = Hash::make($validated['password']);
         }
         $updateData['updated_at'] = now();
 
         DB::table('users')->where('id', $id)->update($updateData);
+
+        if (
+            $existing &&
+            array_key_exists('avatar_url', $validated) &&
+            $existing->avatar_url &&
+            $existing->avatar_url !== $validated['avatar_url']
+        ) {
+            MinioMediaService::deleteByUrlOrKey($existing->avatar_url);
+        }
 
         return response()->json([
             'status' => 'success',
@@ -340,6 +380,10 @@ class UserController extends Controller
         $validated = $request->validate([
             'new_password' => 'required|string|min:6',
         ]);
+
+        if ($pwErr = SecurityService::validatePasswordStrength($validated['new_password'])) {
+            return response()->json(['status' => 'error', 'message' => $pwErr], 422);
+        }
 
         DB::table('users')->where('id', $id)->update([
             'password' => Hash::make($validated['new_password']),
@@ -358,6 +402,15 @@ class UserController extends Controller
             'pin_code' => 'required|string',
         ]);
 
+        $rateKey = 'verify_pin:' . ($request->user()?->id ?? 0) . '|' . $request->ip();
+        if ($retryAfter = SecurityService::checkRateLimit($rateKey)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => "Too many failed supervisor PIN attempts. Try again in {$retryAfter} seconds.",
+                'retry_after' => $retryAfter,
+            ], 429);
+        }
+
         $supervisors = DB::table('users')
             ->whereNotNull('pin_code')
             ->where('is_active', true)
@@ -365,16 +418,18 @@ class UserController extends Controller
             ->get();
 
         $supervisor = $supervisors->first(function ($candidate) use ($validated) {
-            return Hash::check($validated['pin_code'], $candidate->pin_code)
-                || hash_equals((string) $candidate->pin_code, (string) $validated['pin_code']);
+            return Hash::check($validated['pin_code'], (string) $candidate->pin_code);
         });
 
         if (!$supervisor) {
+            SecurityService::recordFailure($rateKey, $request, 'auth.pin_failed', 'Invalid supervisor override PIN attempt');
             return response()->json([
                 'status' => 'error',
                 'message' => 'Invalid authorization PIN code or unauthorized role.',
             ], 403);
         }
+
+        SecurityService::clearFailures($rateKey);
 
         return response()->json([
             'status' => 'success',
@@ -393,6 +448,9 @@ class UserController extends Controller
             'is_active' => false,
             'updated_at' => now(),
         ]);
+
+        // Immediately revoke active tokens for the deactivated user
+        DB::table('personal_access_tokens')->where('tokenable_id', (int) $id)->delete();
 
         return response()->json([
             'status' => 'success',

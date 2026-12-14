@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Services\MinioMediaService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -198,8 +199,16 @@ class ProductController extends Controller
             'cost_price' => 'nullable|numeric|min:0',
             'category_id' => 'nullable|integer',
             'description' => 'nullable|string',
+            'image_url' => 'nullable|string|max:500',
             'initial_stock' => 'nullable|integer|min:0',
         ]);
+
+        if (!MinioMediaService::isAllowedUrl($validated['image_url'] ?? null)) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Product images must be uploaded to MinIO storage.',
+            ], 422);
+        }
 
         $productId = DB::table('products')->insertGetId([
             'name' => $validated['name'],
@@ -208,6 +217,7 @@ class ProductController extends Controller
             'cost_price' => $validated['cost_price'] ?? 0.00,
             'category_id' => $validated['category_id'] ?? null,
             'description' => $validated['description'] ?? null,
+            'image_url' => $validated['image_url'] ?? null,
             'is_active' => true,
             'created_at' => now(),
             'updated_at' => now(),
@@ -239,10 +249,28 @@ class ProductController extends Controller
             'cost_price' => 'sometimes|numeric|min:0',
             'category_id' => 'sometimes|nullable|integer',
             'description' => 'sometimes|nullable|string',
+            'image_url' => 'sometimes|nullable|string|max:500',
         ]);
 
+        if (array_key_exists('image_url', $validated) && !MinioMediaService::isAllowedUrl($validated['image_url'])) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Product images must be uploaded to MinIO storage.',
+            ], 422);
+        }
+
+        $existing = DB::table('products')->where('id', $id)->first();
         $validated['updated_at'] = now();
         DB::table('products')->where('id', $id)->update($validated);
+
+        if (
+            $existing &&
+            array_key_exists('image_url', $validated) &&
+            $existing->image_url &&
+            $existing->image_url !== $validated['image_url']
+        ) {
+            MinioMediaService::deleteByUrlOrKey($existing->image_url);
+        }
 
         return response()->json([
             'status' => 'success',

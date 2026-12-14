@@ -902,4 +902,134 @@ class PosApiTest extends TestCase
         $this->actingAs($admin)->getJson('/api/v1/integrations/logs')
             ->assertStatus(200);
     }
+
+    public function test_minio_only_dynamic_image_upload_enforcement_and_cleanup(): void
+    {
+        \Illuminate\Support\Facades\Storage::fake('minio');
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+
+        // 1. Upload valid image to MinIO (products folder)
+        $file = \Illuminate\Http\UploadedFile::fake()->create('coffee.png', 100, 'image/png');
+        $uploadRes = $this->actingAs($admin)->post('/api/v1/uploads/image', [
+            'file' => $file,
+            'folder' => 'products',
+        ], ['Accept' => 'application/json'])->assertStatus(201);
+
+        $minioUrl = $uploadRes->json('data.url');
+        $minioKey = $uploadRes->json('data.key');
+        $this->assertStringStartsWith(\App\Services\MinioMediaService::publicBaseUrl() . '/products/', $minioUrl);
+        \Illuminate\Support\Facades\Storage::disk('minio')->assertExists($minioKey);
+
+        // 2. External non-MinIO URLs must be rejected (422) on products, brands, and settings
+        $this->actingAs($admin)->postJson('/api/v1/products', [
+            'name' => 'External URL Product',
+            'sku' => 'EXT-001',
+            'selling_price' => 5,
+            'image_url' => 'https://example.com/external.png',
+        ])->assertStatus(422);
+
+        $this->actingAs($admin)->postJson('/api/v1/brands', [
+            'name' => 'External Brand',
+            'logo' => 'https://example.com/logo.png',
+        ])->assertStatus(422);
+
+        $this->actingAs($admin)->putJson('/api/v1/settings', [
+            'store_logo_url' => 'https://example.com/bad-logo.png',
+        ])->assertStatus(422);
+
+        $this->actingAs($admin)->putJson('/api/v1/settings', [
+            'khqr_qr_image_url' => 'https://example.com/bad-qr.png',
+        ])->assertStatus(422);
+
+        // 3. Default static app logo (/logo/edc.svg) is allowed for store_logo_url
+        $this->actingAs($admin)->putJson('/api/v1/settings', [
+            'store_logo_url' => '/logo/edc.svg',
+        ])->assertStatus(200);
+
+        // 4. MinIO URL is accepted for product creation and cleaned up when replaced
+        $prodRes = $this->actingAs($admin)->postJson('/api/v1/products', [
+            'name' => 'MinIO Coffee',
+            'sku' => 'MINIO-001',
+            'selling_price' => 4.5,
+            'image_url' => $minioUrl,
+        ])->assertStatus(201);
+
+        $prodId = $prodRes->json('data.id');
+        $this->actingAs($admin)->putJson("/api/v1/products/{$prodId}", [
+            'image_url' => null,
+        ])->assertStatus(200);
+
+        \Illuminate\Support\Facades\Storage::disk('minio')->assertMissing($minioKey);
+
+        // 5. Any authenticated role (including cashier) can CRUD their own profile avatar in MinIO
+        $cashier = User::where('email', 'cashier@pos.com')->firstOrFail();
+        $avatarFile = \Illuminate\Http\UploadedFile::fake()->create('me.png', 80, 'image/png');
+        $avatarRes = $this->actingAs($cashier)->post('/api/v1/me/avatar', [
+            'file' => $avatarFile,
+        ], ['Accept' => 'application/json'])->assertStatus(201);
+
+        $avatarKey = $avatarRes->json('data.key');
+        $avatarUrl = $avatarRes->json('data.avatar_url');
+        \Illuminate\Support\Facades\Storage::disk('minio')->assertExists($avatarKey);
+        $this->actingAs($cashier)->getJson('/api/v1/me')
+            ->assertStatus(200)
+            ->assertJsonPath('user.avatar_url', $avatarUrl);
+
+        // Delete own profile avatar cleans up MinIO and clears users.avatar_url
+        $this->actingAs($cashier)->deleteJson('/api/v1/me/avatar')
+            ->assertStatus(200)
+            ->assertJsonPath('data.avatar_url', null);
+        \Illuminate\Support\Facades\Storage::disk('minio')->assertMissing($avatarKey);
+    }
+
+    public function test_security_hardening_lockout_password_policy_sessions_and_headers(): void
+    {
+        $admin = User::where('email', 'superadmin@pos.com')->firstOrFail();
+
+        // 1. Security HTTP headers present on API responses
+        $res = $this->actingAs($admin)->getJson('/api/v1/settings')->assertStatus(200);
+        $res->assertHeader('X-Content-Type-Options', 'nosniff');
+        $res->assertHeader('X-Frame-Options', 'DENY');
+
+        // 2. Configure strict security settings (2 max login attempts, min length 8 + uppercase & number)
+        $this->actingAs($admin)->putJson('/api/v1/settings', [
+            'security_max_login_attempts' => 2,
+            'security_lockout_minutes' => 10,
+            'security_password_min_length' => 8,
+            'security_password_require_mixed' => '1',
+        ])->assertStatus(200);
+
+        // 3. Password policy rejects weak password on user creation
+        $this->actingAs($admin)->postJson('/api/v1/users', [
+            'name' => 'Weak Pass User',
+            'email' => 'weak@pos.com',
+            'password' => 'weakpass',
+            'role' => 'cashier',
+        ])->assertStatus(422);
+
+        // Strong password passes
+        $this->actingAs($admin)->postJson('/api/v1/users', [
+            'name' => 'Strong Pass User',
+            'email' => 'strong@pos.com',
+            'password' => 'StrongPass9',
+            'role' => 'cashier',
+        ])->assertStatus(201);
+
+        // 4. Brute-force lockout after 2 failed logins
+        $this->postJson('/api/v1/auth/login', ['email' => 'strong@pos.com', 'password' => 'Wrong123'])->assertStatus(422);
+        $this->postJson('/api/v1/auth/login', ['email' => 'strong@pos.com', 'password' => 'Wrong123'])->assertStatus(422);
+        $this->postJson('/api/v1/auth/login', ['email' => 'strong@pos.com', 'password' => 'Wrong123'])->assertStatus(429);
+
+        // 5. Active sessions list, revoke, and security alerts
+        $loginA = $this->postJson('/api/v1/auth/login', ['email' => 'superadmin@pos.com', 'password' => 'password'])->assertStatus(200);
+        $tokenA = $loginA->json('token');
+
+        $sessRes = $this->withToken($tokenA)->getJson('/api/v1/security/sessions?scope=all')->assertStatus(200);
+        $this->assertNotEmpty($sessRes->json('data'));
+
+        $this->withToken($tokenA)->getJson('/api/v1/security/alerts')->assertStatus(200);
+
+        $firstSessionId = $sessRes->json('data.0.id');
+        $this->withToken($tokenA)->deleteJson("/api/v1/security/sessions/{$firstSessionId}")->assertStatus(200);
+    }
 }

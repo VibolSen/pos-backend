@@ -13,6 +13,13 @@ RESTful backend API for a full-stack **Point of Sale (POS) & Retail Back-Office 
   - Fast cashier PIN login & switch (`POST /api/v1/auth/pin-login`) and supervisor PIN override (`POST /api/v1/auth/verify-pin`)
   - Biometric / Passkey terminal enrollment & unlock (`GET/POST /api/v1/auth/biometrics`, `POST /api/v1/auth/biometric-login`)
   - **Remote QR Supervisor Override** (`POST /api/v1/auth/override-requests`, `GET /api/v1/auth/override-requests/{token}`, `POST .../approve`)
+- **Security Hardening & Dynamic Session Governance**
+  - Configurable brute-force login / PIN / biometric lockout (`429`), failed-attempt audit logging, dynamic password strength rules, Sanctum token expiration, single-session enforcement, and validated IP allowlist (`SecurityService` + `SecurityHeaders` HTTP hardening middleware)
+  - Active session management & revocation (`GET/DELETE /api/v1/security/sessions`, `POST /api/v1/security/sessions/revoke-all`) and live security alerts (`GET /api/v1/security/alerts`)
+- **MinIO Object Storage (All Dynamic Images)**
+  - S3-compatible MinIO (`pos-media` bucket) via `league/flysystem-aws-s3-v3` (`MinioMediaService`)
+  - `POST/DELETE /api/v1/uploads/image` (products, brands, logos, khqr, avatars — JPG/PNG/WebP only) and self-service `POST/DELETE /api/v1/me/avatar` for all roles
+  - Strict MinIO-only URL validation with automatic orphan object cleanup on replace/delete
 - **Dynamic RBAC (8 Built-in Roles + Custom Roles, 19 Capabilities)**
   - Roles: `super_admin`, `admin`, `outlet_manager`, `supervisor`, `cashier`, `inventory_clerk`, `accountant`, `customer`
   - Editable permission matrix persisted in the `roles` table (`GET/PUT /api/v1/roles/permissions/{role}`)

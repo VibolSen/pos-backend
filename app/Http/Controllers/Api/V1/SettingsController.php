@@ -4,6 +4,8 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
 use App\Services\AuditLogger;
+use App\Services\MinioMediaService;
+use App\Services\SecurityService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -97,6 +99,17 @@ class SettingsController extends Controller
         // Appearance & Localization
         'language' => 'en',
         'background_color' => 'default',
+
+        // Security & Session Governance
+        'security_max_login_attempts' => '5',
+        'security_lockout_minutes' => '15',
+        'security_session_timeout_minutes' => '480',
+        'security_idle_lock_minutes' => '0',
+        'security_password_min_length' => '6',
+        'security_password_require_mixed' => '0',
+        'security_single_session_only' => '0',
+        'security_ip_allowlist' => '',
+        'security_audit_failed_logins' => '1',
     ];
 
     public static function allSettings(): array
@@ -202,7 +215,63 @@ class SettingsController extends Controller
             // Appearance & Localization
             'language' => 'nullable|in:en,km',
             'background_color' => 'nullable|string|max:32',
+
+            // Security & Session Governance
+            'security_max_login_attempts' => 'nullable|integer|min:1|max:50',
+            'security_lockout_minutes' => 'nullable|integer|min:1|max:1440',
+            'security_session_timeout_minutes' => 'nullable|integer|min:0|max:43200',
+            'security_idle_lock_minutes' => 'nullable|integer|min:0|max:480',
+            'security_password_min_length' => 'nullable|integer|min:6|max:64',
+            'security_password_require_mixed' => 'nullable|in:0,1',
+            'security_single_session_only' => 'nullable|in:0,1',
+            'security_ip_allowlist' => 'nullable|string|max:1000',
+            'security_audit_failed_logins' => 'nullable|in:0,1',
         ]);
+
+        if (
+            array_key_exists('store_logo_url', $validated) &&
+            !MinioMediaService::isAllowedUrl($validated['store_logo_url'], true)
+        ) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Store logo must be uploaded to MinIO storage (or use default /logo/edc.svg).',
+            ], 422);
+        }
+
+        if (
+            array_key_exists('khqr_qr_image_url', $validated) &&
+            !MinioMediaService::isAllowedUrl($validated['khqr_qr_image_url'])
+        ) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'KHQR QR image must be uploaded to MinIO storage.',
+            ], 422);
+        }
+
+        if (array_key_exists('security_ip_allowlist', $validated)) {
+            $rawIps = trim((string) ($validated['security_ip_allowlist'] ?? ''));
+            if ($rawIps !== '') {
+                $ips = array_values(array_filter(array_map('trim', explode(',', $rawIps))));
+                foreach ($ips as $ip) {
+                    if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+                        return response()->json([
+                            'status' => 'error',
+                            'message' => "Invalid IP address in allowlist: {$ip}",
+                        ], 422);
+                    }
+                }
+                $currentIp = (string) $request->ip();
+                $isLocalDev = app()->environment('local') && in_array($currentIp, ['127.0.0.1', '::1'], true);
+                if (!$isLocalDev && !in_array($currentIp, $ips, true)) {
+                    return response()->json([
+                        'status' => 'error',
+                        'message' => "Your current IP ({$currentIp}) must be included in the IP allowlist to prevent locking yourself out.",
+                    ], 422);
+                }
+            }
+        }
+
+        $previousSettings = self::allSettings();
 
         foreach ($validated as $key => $value) {
             $stringValue = $value === null ? '' : (string) $value;
@@ -222,6 +291,20 @@ class SettingsController extends Controller
             }
         }
 
+        if (
+            array_key_exists('store_logo_url', $validated) &&
+            ($previousSettings['store_logo_url'] ?? '') !== (string) ($validated['store_logo_url'] ?? '')
+        ) {
+            MinioMediaService::deleteByUrlOrKey($previousSettings['store_logo_url'] ?? null);
+        }
+
+        if (
+            array_key_exists('khqr_qr_image_url', $validated) &&
+            ($previousSettings['khqr_qr_image_url'] ?? '') !== (string) ($validated['khqr_qr_image_url'] ?? '')
+        ) {
+            MinioMediaService::deleteByUrlOrKey($previousSettings['khqr_qr_image_url'] ?? null);
+        }
+
         AuditLogger::log($request, 'settings.updated', 'settings', null, 'System settings updated');
 
         return response()->json([
@@ -238,8 +321,18 @@ class SettingsController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:255',
             'email' => "required|email|max:255|unique:users,email,{$user->id}",
+            'avatar_url' => 'sometimes|nullable|string|max:500',
             'new_password' => 'nullable|string|min:6',
         ]);
+
+        if (array_key_exists('avatar_url', $validated) && !MinioMediaService::isAllowedUrl($validated['avatar_url'])) {
+            return response()->json([
+                'status' => 'error',
+                'message' => 'Profile photo must be uploaded to MinIO storage.',
+            ], 422);
+        }
+
+        $oldAvatar = $user->avatar_url ?? null;
 
         $update = [
             'name' => $validated['name'],
@@ -247,17 +340,33 @@ class SettingsController extends Controller
             'updated_at' => now(),
         ];
 
+        if (array_key_exists('avatar_url', $validated)) {
+            $update['avatar_url'] = $validated['avatar_url'];
+        }
+
         if (!empty($validated['new_password'])) {
+            $pwErr = SecurityService::validatePasswordStrength($validated['new_password']);
+            if ($pwErr) {
+                return response()->json(['status' => 'error', 'message' => $pwErr], 422);
+            }
             $update['password'] = Hash::make($validated['new_password']);
         }
 
         DB::table('users')->where('id', $user->id)->update($update);
 
+        if (
+            array_key_exists('avatar_url', $validated) &&
+            $oldAvatar &&
+            $oldAvatar !== $validated['avatar_url']
+        ) {
+            MinioMediaService::deleteByUrlOrKey($oldAvatar);
+        }
+
         return response()->json([
             'status' => 'success',
             'message' => 'Profile updated successfully.',
             'data' => DB::table('users')
-                ->select('id', 'name', 'email', 'role', 'outlet_id', 'is_active')
+                ->select('id', 'name', 'email', 'avatar_url', 'role', 'outlet_id', 'is_active')
                 ->where('id', $user->id)
                 ->first(),
         ]);
